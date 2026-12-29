@@ -1,327 +1,224 @@
-/*
- * Decompiled with CFR 0.152.
- * 
- * Could not load the following classes:
- *  com.larpclient.loader.features.combat.AimAssistFactory
- *  net.minecraft.class_1297
- *  net.minecraft.class_1657
- *  net.minecraft.class_1799
- *  net.minecraft.class_1802
- *  net.minecraft.class_310
- *  net.minecraft.class_3489
- *  net.minecraft.class_746
- */
-package com.larpclient.module.modules.combat;
-
-import com.larpclient.control.CameraState;
-import com.larpclient.control.RotationController;
-import com.larpclient.loader.MouseAssist;
-import com.larpclient.loader.features.combat.AimAssistFactory;
-import com.larpclient.module.Category;
-import com.larpclient.module.Module;
-import com.larpclient.module.NetworkImpact;
-import com.larpclient.module.setting.BooleanSetting;
-import com.larpclient.module.setting.NumberSetting;
-import com.larpclient.module.setting.Setting;
-import com.larpclient.render.LarpLog;
+import id.unicorn.UnicornAddon;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.AxeItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.MaceItem;
+import net.minecraft.world.item.SwordItem;
+import net.minecraft.world.item.TridentItem;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
+import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
-import java.util.Objects;
-import java.util.Set;
-import java.util.function.Supplier;
-import net.minecraft.class_1297;
-import net.minecraft.class_1657;
-import net.minecraft.class_1799;
-import net.minecraft.class_1802;
-import net.minecraft.class_310;
-import net.minecraft.class_3489;
-import net.minecraft.class_746;
 
-/*
- * Duplicate member names - consider using --renamedupmembers true
- */
-public final class AimAssist
-extends Module {
-    private static AimAssist L;
-    private final NumberSetting D = this.addSetting(new NumberSetting(this, "Anubis Range", "Maximum eye-to-hitbox acquisition distance", 4.0, 3.0, 6.0, 0.1){
+public class AimAssistAddon implements UnicornAddon {
 
-        @Override
-        public String getDisplayName() {
-            return "Range";
-        }
-    });
-    private final NumberSetting l = this.addSetting(new NumberSetting(this, "Anubis FOV", "Total acquisition width around the crosshair", 60.0, 10.0, 180.0, 5.0){
+    private static final double RANGE = 4.5;
+    private static final double FOV_DEGREES = 60.0;
+    private static final float SPEED = 0.35f;
+    private static final boolean WEAPONS_ONLY = true;
+    private static final boolean VERTICAL = true;
+    private static final double SMOOTHING = 0.15;
 
-        @Override
-        public String getDisplayName() {
-            return "FOV";
-        }
-    });
-    private final NumberSetting m = this.addSetting(new NumberSetting(this, "Anubis Speed", "Maximum correction in degrees per second, varied slightly for each target", 60.0, 10.0, 180.0, 5.0){
+    private LivingEntity target = null;
+    private String status = "Menunggu input";
+    private float smoothYaw = 0f;
+    private float smoothPitch = 0f;
+    private boolean smoothInit = false;
+    private long lastTickMs = 0L;
+    private double currentSpeed = SPEED;
+    private int targetSwitchCooldown = 0;
 
-        @Override
-        public String getDisplayName() {
-            return "Speed";
-        }
-    });
-    private final BooleanSetting N = this.addSetting(new BooleanSetting(this, "Anubis Weapons Only", "Require a sword, axe, spear, mace or trident", true){
-
-        @Override
-        public String getDisplayName() {
-            return "Weapons Only";
-        }
-    });
-    private final BooleanSetting g = this.addSetting(new BooleanSetting(this, "Anubis Vertical", "Also ease pitch toward the target's core", true){
-
-        @Override
-        public String getDisplayName() {
-            return "Vertical";
-        }
-    });
-    private static final boolean P;
-    private static Supplier<MouseAssist> T;
-    private static Supplier<MouseAssist> F;
-    private MouseAssist p;
-    private long W;
-    private class_746 Y;
-    private Object h;
-    private static final String u = "No eligible target";
-    private String A = "Waiting for input";
-    private String z = "";
-    private String S = "";
-
-    public AimAssist() {
-        super("Aim Assist", "Gently pulls your aim toward targets while you're aiming", Category.COMBAT, -1);
-        L = this;
-        for (Setting<?> setting : this.getSettings()) {
-            setting.onChange(object -> this.N("Settings changed"));
-        }
-        this.C();
-    }
-
-    private void C() {
-        for (Setting setting : List.of(new BooleanSetting("Require Attack", "Retired profile value", true), new BooleanSetting("Weapons Only", "Retired profile value", true), new BooleanSetting("Players Only", "Retired profile value", true), new BooleanSetting("Vertical Assistance", "Retired profile value", false), new NumberSetting("Range", "Retired profile value", 3.0, 0.5, 6.0, 0.25), new NumberSetting("Aim Cone", "Retired profile value", 60.0, 10.0, 180.0, 5.0), new NumberSetting("Correction Speed", "Retired profile value", 60.0, 5.0, 180.0, 5.0))) {
-            this.addSetting(setting).visibleWhen(() -> false);
-        }
-    }
-
-    private String e() {
-        class_310 class_3102 = AimAssist.getMc();
-        if (class_3102.field_1724 == null || class_3102.field_1687 == null || class_3102.field_1761 == null) {
-            return "Waiting for world";
-        }
-        if (!class_3102.field_1724.method_5805() || class_3102.field_1724.method_7325() || class_3102.field_1724.method_6113()) {
-            return "Paused: player unavailable";
-        }
-        if (class_3102.field_1755 != null || class_3102.method_18506() != null) {
-            return "Paused: menu open";
-        }
-        if (!class_3102.method_1569() || !class_3102.field_1729.method_1613()) {
-            return "Paused: mouse not captured";
-        }
-        if (class_3102.method_1560() != class_3102.field_1724) {
-            return "Paused: camera is on another entity";
-        }
-        if (CameraState.owner() != CameraState.Owner.NONE) {
-            return "Paused: camera held by " + AimAssist.j(CameraState.owner());
-        }
-        if (RotationController.hasOwner()) {
-            return "Paused: rotation held by " + AimAssist.j(RotationController.owner());
-        }
-        if (class_3102.field_1724.method_6115() || class_3102.field_1690.field_1904.method_1434()) {
-            return "Paused: using an item";
-        }
-        if (((Boolean)this.N.getValue()).booleanValue() && !AimAssist.h((class_1657)class_3102.field_1724)) {
-            return "Waiting for a melee weapon";
-        }
-        return null;
-    }
-
-    private static String j(Enum<?> enum_) {
-        if (enum_ == null) {
-            return "another module";
-        }
-        String string = enum_.name().replace('_', ' ').toLowerCase(Locale.ROOT);
-        return Character.toUpperCase(string.charAt(0)) + string.substring(1);
-    }
-
-    private static boolean h(class_1657 class_16572) {
-        class_1799 class_17992 = class_16572.method_6047();
-        return class_17992.method_31573(class_3489.field_42611) || class_17992.method_31573(class_3489.field_42612) || class_17992.method_31573(class_3489.field_63257) || class_17992.method_31574(class_1802.field_49814) || class_17992.method_31574(class_1802.field_8547);
-    }
-
-    public static void nativeAttack(class_1657 class_16572, class_1297 class_12972) {
-        MouseAssist mouseAssist;
-        class_1657 class_16573;
-        AimAssist aimAssist = L;
-        class_310 class_3102 = AimAssist.getMc();
-        if (aimAssist != null && class_16572 == class_3102.field_1724 && class_12972 instanceof class_1657 && (class_16573 = (class_1657)class_12972).method_5805() && !class_16573.method_31481() && class_16573.method_73183() == class_3102.field_1687 && (mouseAssist = aimAssist.a()) != null) {
-            mouseAssist.hit(class_16573, System.nanoTime() / 1000000L);
-        }
-    }
-
-    public static MouseAssist.Nudge mouseNudge(class_746 class_7462, double d, double d2, double d3) {
-        AimAssist aimAssist = L;
-        if (aimAssist == null || !aimAssist.isRuntimeActive()) {
-            return MouseAssist.Nudge.STILL;
-        }
-        try {
-            return aimAssist.F(class_7462, d, d2, d3);
-        }
-        catch (RuntimeException runtimeException) {
-            aimAssist.N("Paused: aim correction failed");
-            LarpLog.error("AimAssist", "Mouse correction failed; disabling and retaining native input", runtimeException);
-            aimAssist.disable();
-            return MouseAssist.Nudge.STILL;
-        }
-    }
-
-    private MouseAssist.Nudge F(class_746 class_7462, double d, double d2, double d3) {
-        String string = this.e();
-        if (string != null || class_7462 != AimAssist.mc.field_1724) {
-            this.N(string == null ? "Waiting for input" : string);
-            return MouseAssist.Nudge.STILL;
-        }
-        MouseAssist mouseAssist = this.Y();
-        if (mouseAssist == null) {
-            this.N("Waiting for the feature to load");
-            return MouseAssist.Nudge.STILL;
-        }
-        this.U(class_7462, mouseAssist);
-        MouseAssist.Nudge nudge = mouseAssist.frame(class_7462, d, d2, d3, System.nanoTime() / 1000000L, (Double)this.D.getValue(), (Double)this.l.getValue(), (Double)this.m.getValue(), (Boolean)this.g.getValue());
-        this.F(mouseAssist.status());
-        return nudge;
-    }
-
-    private void U(class_746 class_7462, MouseAssist mouseAssist) {
-        if (this.Y == class_7462 && this.h == AimAssist.mc.field_1687) {
-            return;
-        }
-        mouseAssist.bind(this.Y != null, AimAssist.mc.field_1687);
-        this.N("Waiting for input");
-        this.Y = class_7462;
-        this.h = AimAssist.mc.field_1687;
-    }
-
-    private String Y() {
-        MouseAssist mouseAssist = this.a();
-        return mouseAssist == null ? "" : mouseAssist.nearestRejection(AimAssist.mc.field_1724, (Double)this.D.getValue(), (Double)this.l.getValue());
-    }
-
-    private void F(String string) {
-        if (this.A.equals(string)) {
-            return;
-        }
-        this.A = string;
-        if (!string.equals(u)) {
-            this.z = "";
-        }
-    }
-
-    private void S() {
-        if (this.A.equals(u)) {
-            this.z = this.Y();
-        }
-        String string = this.A + this.z;
-        long l = System.nanoTime() / 1000000L;
-        if (string.equals(this.S) || l - this.W < 1000L) {
-            return;
-        }
-        this.W = l;
-        this.S = string;
-        LarpLog.info("AimAssist", "{}", string);
-    }
-
-    private void N(String string) {
-        MouseAssist mouseAssist = this.a();
-        if (mouseAssist != null) {
-            mouseAssist.reset();
-        }
-        this.F(string);
-    }
-
-    private MouseAssist Y() {
-        return P ? (T == null ? null : T.get()) : this.I();
-    }
-
-    private MouseAssist a() {
-        return P ? (F == null ? null : F.get()) : this.I();
-    }
-
-    private MouseAssist I() {
-        if (this.p == null) {
-            this.p = new AimAssistFactory();
-        }
-        return this.p;
-    }
-
-    public static void useStreamedAssist(Supplier<MouseAssist> supplier, Supplier<MouseAssist> supplier2) {
-        if (!P) {
-            throw new IllegalStateException("The streamed Aim Assist host requires its bootstrap marker");
-        }
-        T = Objects.requireNonNull(supplier);
-        F = Objects.requireNonNull(supplier2);
-    }
-
-    public static void onPositionCorrection(class_746 class_7462) {
-        AimAssist aimAssist = L;
-        if (aimAssist != null && aimAssist.Y == class_7462) {
-            aimAssist.N("Waiting for input");
-        }
-    }
-
-    public static void validateInputContext() {
-        AimAssist aimAssist = L;
-        if (aimAssist == null) {
-            return;
-        }
-        class_310 class_3102 = AimAssist.getMc();
-        MouseAssist mouseAssist = aimAssist.a();
-        if (mouseAssist != null) {
-            mouseAssist.expireHit(class_3102.field_1687, System.nanoTime() / 1000000L);
-        }
-        if (!aimAssist.isRuntimeActive()) {
-            aimAssist.N("Waiting for input");
-            return;
-        }
-        String string = aimAssist.e();
-        if (string != null || aimAssist.Y != class_3102.field_1724 || aimAssist.h != class_3102.field_1687) {
-            aimAssist.N(string == null ? "Waiting for input" : string);
-        }
+    @Override
+    public String name() {
+        return "Aim Assist";
     }
 
     @Override
-    public void onTick() {
-        AimAssist.validateInputContext();
-        this.S();
+    public String hudText(Minecraft mc) {
+        return status;
     }
 
     @Override
-    public void onEnable() {
-        this.N("Waiting for input");
-        this.S = "";
-        LarpLog.info("AimAssist", "Aim assistance active; range={}, FOV={}, speed={}, weapons={}, vertical={}", this.D.getValue(), this.l.getValue(), this.m.getValue(), this.N.getValue(), this.g.getValue());
+    public void tick(Minecraft mc) {
+        LocalPlayer player = mc.player;
+        Level level = mc.level;
+
+        if (player == null || level == null) {
+            status = "Menunggu dunia";
+            target = null;
+            smoothInit = false;
+            return;
+        }
+
+        if (!player.isAlive() || player.isSpectator()) {
+            status = "Pemain tidak tersedia";
+            target = null;
+            smoothInit = false;
+            return;
+        }
+
+        if (mc.screen != null) {
+            status = "Menu terbuka";
+            target = null;
+            smoothInit = false;
+            return;
+        }
+
+        if (!mc.mouseHandler.isMouseGrabbed()) {
+            status = "Tetikus tidak ditangkap";
+            target = null;
+            smoothInit = false;
+            return;
+        }
+
+        if (WEAPONS_ONLY && !hasWeapon(player)) {
+            status = "Menunggu senjata";
+            target = null;
+            smoothInit = false;
+            return;
+        }
+
+        if (player.isUsingItem()) {
+            status = "Sedang menggunakan item";
+            target = null;
+            smoothInit = false;
+            return;
+        }
+
+        if (targetSwitchCooldown > 0) {
+            targetSwitchCooldown--;
+        }
+
+        LivingEntity newTarget = findTarget(player, level);
+
+        if (newTarget != target) {
+            if (target != null && newTarget != null) {
+                targetSwitchCooldown = 5;
+            }
+            target = newTarget;
+            smoothInit = false;
+        }
+
+        if (target == null) {
+            status = "Tiada sasaran";
+            smoothInit = false;
+            return;
+        }
+
+        long now = System.nanoTime() / 1_000_000L;
+        if (lastTickMs == 0L) {
+            lastTickMs = now;
+        }
+        long deltaMs = Math.max(1L, now - lastTickMs);
+        lastTickMs = now;
+
+        aimTowards(player, target, deltaMs);
+        status = "Mengunci: " + target.getName().getString();
     }
 
-    @Override
-    public void onDisable() {
-        this.N("Waiting for input");
-        this.Y = null;
-        this.h = null;
+    private boolean hasWeapon(LocalPlayer player) {
+        ItemStack stack = player.getMainHandItem();
+        if (stack.isEmpty()) return false;
+        var item = stack.getItem();
+        return item instanceof SwordItem
+                || item instanceof AxeItem
+                || item instanceof TridentItem
+                || item instanceof MaceItem;
     }
 
-    @Override
-    public Set<NetworkImpact> getNetworkImpacts() {
-        return Set.of(NetworkImpact.VANILLA_INPUT);
+    private LivingEntity findTarget(LocalPlayer player, Level level) {
+        Vec3 eye = player.getEyePosition();
+        Vec3 look = player.getLookAngle();
+
+        List<LivingEntity> candidates = level.getEntitiesOfClass(
+                LivingEntity.class,
+                player.getBoundingBox().inflate(RANGE),
+                e -> e != player
+                        && e.isAlive()
+                        && !e.isSpectator()
+                        && e instanceof Player
+        );
+
+        LivingEntity best = null;
+        double bestScore = Double.MAX_VALUE;
+
+        for (LivingEntity e : candidates) {
+            Vec3 targetEye = e.getEyePosition();
+            double dist = eye.distanceTo(targetEye);
+            if (dist > RANGE) continue;
+
+            Vec3 toTarget = targetEye.subtract(eye).normalize();
+            double dot = look.dot(toTarget);
+            double angle = Math.toDegrees(Math.acos(Math.max(-1.0, Math.min(1.0, dot))));
+            if (angle > FOV_DEGREES / 2.0) continue;
+
+            double score = dist * 0.7 + angle * 0.3;
+            if (score < bestScore) {
+                bestScore = score;
+                best = e;
+            }
+        }
+
+        return best;
     }
 
-    @Override
-    public String getStatus() {
-        return this.A + this.z;
+    private void aimTowards(LocalPlayer player, LivingEntity target, long deltaMs) {
+        Vec3 eye = player.getEyePosition();
+        Vec3 targetPos = target.getEyePosition();
+
+        double dx = targetPos.x - eye.x;
+        double dy = targetPos.y - eye.y;
+        double dz = targetPos.z - eye.z;
+
+        double distXZ = Math.sqrt(dx * dx + dz * dz);
+        float targetYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        float targetPitch = (float) Math.toDegrees(-Math.atan2(dy, distXZ));
+
+        float currentYaw = player.getYRot();
+        float currentPitch = player.getXRot();
+
+        if (!smoothInit) {
+            smoothYaw = currentYaw;
+            smoothPitch = currentPitch;
+            smoothInit = true;
+        }
+
+        float yawDiff = wrapDegrees(targetYaw - currentYaw);
+        float pitchDiff = targetPitch - currentPitch;
+
+        double distFactor = 1.0 - (Math.min(distXZ, RANGE) / RANGE) * 0.35;
+        double desiredSpeed = SPEED * distFactor;
+        currentSpeed += (desiredSpeed - currentSpeed) * SMOOTHING;
+
+        float maxStep = (float) (currentSpeed * (deltaMs / 16.666));
+        maxStep = Math.max(0.05f, Math.min(maxStep, 15.0f));
+
+        float yawStep = Math.max(-maxStep, Math.min(maxStep, yawDiff));
+        float pitchStep = VERTICAL
+                ? Math.max(-maxStep, Math.min(maxStep, pitchDiff))
+                : 0f;
+
+        float newYaw = currentYaw + yawStep;
+        float newPitch = currentPitch + pitchStep;
+
+        newPitch = Math.max(-90.0f, Math.min(90.0f, newPitch));
+
+        smoothYaw = newYaw;
+        smoothPitch = newPitch;
+
+        player.setYRot(newYaw);
+        player.setXRot(newPitch);
+        player.yRotO = newYaw;
+        player.xRotO = newPitch;
     }
 
-    static {
-        P = AimAssist.class.getResource("/larp-visuals-streamed.marker") != null;
+    private float wrapDegrees(float degrees) {
+        degrees %= 360.0f;
+        if (degrees >= 180.0f) degrees -= 360.0f;
+        if (degrees < -180.0f) degrees += 360.0f;
+        return degrees;
     }
 }
-
