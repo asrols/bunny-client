@@ -11,10 +11,10 @@ jobs:
           java-version: 25
       - name: Ekstrak zip
         run: |
-          ls -la
-          f=$(find . -iname '*unicorn*.zip' | sort -V | tail -n 1)
+          f=$(find . -maxdepth 1 -iname '*unicorn*.zip' | sort -V | tail -n 1)
           if [ -z "$f" ]; then echo "Zip belum di-upload"; exit 1; fi
           unzip -o "$f" -d mod
+          if [ -d addons ]; then rm -rf mod/src/addons; cp -r addons mod/src/addons; fi
       - run: cd mod && sh gradlew build
       - uses: actions/upload-artifact@v4
         with:
