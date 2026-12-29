@@ -1,0 +1,22 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: Ekstrak zip
+        run: |
+          ls -la
+          f=$(find . -iname '*unicorn*.zip' | sort -V | tail -n 1)
+          if [ -z "$f" ]; then echo "Zip belum di-upload"; exit 1; fi
+          unzip -o "$f" -d mod
+      - run: cd mod && sh gradlew build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unicorn-client
+          path: mod/build/libs/*.jar
