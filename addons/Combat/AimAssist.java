@@ -23,7 +23,7 @@ public class AimAssistAddon implements UnicornAddon {
     private static final double SMOOTHING = 0.15;
 
     private LivingEntity target = null;
-    private String status = "Menunggu input";
+    private String status = "Waiting for input";
     private float smoothYaw = 0f;
     private float smoothPitch = 0f;
     private boolean smoothInit = false;
@@ -47,42 +47,42 @@ public class AimAssistAddon implements UnicornAddon {
         Level level = mc.level;
 
         if (player == null || level == null) {
-            status = "Menunggu dunia";
+            status = "Waiting for world";
             target = null;
             smoothInit = false;
             return;
         }
 
         if (!player.isAlive() || player.isSpectator()) {
-            status = "Pemain tidak tersedia";
+            status = "Player unavailable";
             target = null;
             smoothInit = false;
             return;
         }
 
         if (mc.screen != null) {
-            status = "Menu terbuka";
+            status = "Menu open";
             target = null;
             smoothInit = false;
             return;
         }
 
         if (!mc.mouseHandler.isMouseGrabbed()) {
-            status = "Tetikus tidak ditangkap";
+            status = "Mouse not captured";
             target = null;
             smoothInit = false;
             return;
         }
 
         if (WEAPONS_ONLY && !hasWeapon(player)) {
-            status = "Menunggu senjata";
+            status = "Waiting for weapon";
             target = null;
             smoothInit = false;
             return;
         }
 
         if (player.isUsingItem()) {
-            status = "Sedang menggunakan item";
+            status = "Using item";
             target = null;
             smoothInit = false;
             return;
@@ -103,7 +103,7 @@ public class AimAssistAddon implements UnicornAddon {
         }
 
         if (target == null) {
-            status = "Tiada sasaran";
+            status = "No target";
             smoothInit = false;
             return;
         }
@@ -116,7 +116,7 @@ public class AimAssistAddon implements UnicornAddon {
         lastTickMs = now;
 
         aimTowards(player, target, deltaMs);
-        status = "Mengunci: " + target.getName().getString();
+        status = "Locking: " + target.getName().getString();
     }
 
     private boolean hasWeapon(LocalPlayer player) {
