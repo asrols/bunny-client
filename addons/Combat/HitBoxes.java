@@ -1,0 +1,118 @@
+/*
+ * Decompiled with CFR 0.152.
+ * 
+ * Could not load the following classes:
+ *  com.larpclient.loader.features.combat.HitBoxFactory
+ *  net.minecraft.class_1297
+ *  net.minecraft.class_1309
+ *  net.minecraft.class_310
+ *  net.minecraft.class_746
+ */
+package com.larpclient.module.modules.combat;
+
+import com.larpclient.loader.PickMargin;
+import com.larpclient.loader.features.combat.HitBoxFactory;
+import com.larpclient.module.Category;
+import com.larpclient.module.Module;
+import com.larpclient.module.NetworkImpact;
+import com.larpclient.module.setting.BooleanSetting;
+import com.larpclient.module.setting.NumberSetting;
+import com.larpclient.render.LarpLog;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Supplier;
+import net.minecraft.class_1297;
+import net.minecraft.class_1309;
+import net.minecraft.class_310;
+import net.minecraft.class_746;
+
+public final class HitBoxes
+extends Module {
+    private static HitBoxes b;
+    private static final boolean d;
+    private static Supplier<PickMargin> C;
+    private final NumberSetting u = this.addSetting(new NumberSetting("Expand", "Extra blocks added on every side of a hitbox", 0.3, 0.05, 1.0, 0.05));
+    private final BooleanSetting B = this.addSetting(new BooleanSetting("Players", "Expand other players", true));
+    private final BooleanSetting F = this.addSetting(new BooleanSetting("Mobs", "Expand mobs, animals and other living entities", true));
+
+    public HitBoxes() {
+        super("HitBoxes", "Makes other entities' hitboxes bigger for your crosshair. Your reach stays the same", Category.COMBAT, -1);
+        b = this;
+    }
+
+    public static HitBoxes getInstance() {
+        return b;
+    }
+
+    @Override
+    public String getDisplayName() {
+        return "Hitbox Expander";
+    }
+
+    @Override
+    public List<String> getSearchAliases() {
+        return List.of("HitBoxes", "Hitbox");
+    }
+
+    @Override
+    public Set<NetworkImpact> getNetworkImpacts() {
+        return Set.of(NetworkImpact.SERVER_STATE_MODIFYING);
+    }
+
+    @Override
+    public void onEnable() {
+        LarpLog.debug("HitBoxes", "Enabled: expand={} players={} mobs={}; pick radius only, range unchanged", this.u.getValue(), this.B.getValue(), this.F.getValue());
+    }
+
+    @Override
+    public void onDisable() {
+        LarpLog.debug("HitBoxes", "Disabled; native pick radius restored", new Object[0]);
+    }
+
+    @Override
+    public String getStatus() {
+        if (!this.isRuntimeActive()) {
+            return "Inactive";
+        }
+        if (!((Boolean)this.B.getValue()).booleanValue() && !((Boolean)this.F.getValue()).booleanValue()) {
+            return "No target types selected";
+        }
+        return String.format(Locale.ROOT, "Expanding by %.2f blocks", this.u.getValue());
+    }
+
+    public static float pickExpansion(class_1297 class_12972) {
+        HitBoxes hitBoxes = b;
+        if (hitBoxes == null || !hitBoxes.isEnabled() || !(class_12972 instanceof class_1309)) {
+            return 0.0f;
+        }
+        class_310 class_3102 = HitBoxes.getMc();
+        class_746 class_7462 = class_3102.field_1724;
+        if (class_7462 == null || class_12972 == class_7462) {
+            return 0.0f;
+        }
+        PickMargin pickMargin = HitBoxes.C();
+        if (pickMargin == null) {
+            return 0.0f;
+        }
+        float f = pickMargin.margin(class_12972, class_7462, class_3102.field_1687, (Boolean)hitBoxes.B.getValue(), (Boolean)hitBoxes.F.getValue(), ((Double)hitBoxes.u.getValue()).floatValue());
+        return f != 0.0f && hitBoxes.isRuntimeActive() ? f : 0.0f;
+    }
+
+    private static PickMargin C() {
+        return d ? (C == null ? null : C.get()) : HitBoxFactory.LOCAL;
+    }
+
+    public static void useStreamedMargin(Supplier<PickMargin> supplier) {
+        if (!d) {
+            throw new IllegalStateException("The streamed HitBoxes host requires its bootstrap marker");
+        }
+        C = Objects.requireNonNull(supplier);
+    }
+
+    static {
+        d = HitBoxes.class.getResource("/larp-visuals-streamed.marker") != null;
+    }
+}
+
