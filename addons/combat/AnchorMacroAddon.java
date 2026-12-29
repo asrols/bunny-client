@@ -8,7 +8,6 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RespawnAnchorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
@@ -100,7 +99,7 @@ public class AnchorMacroAddon implements UnicornAddon {
             lastAnchorPos = pos;
             lastActionMs = 0L;
             if (savedSlot < 0) {
-                savedSlot = player.getInventory().selected;
+                savedSlot = player.getInventory().getSelectedSlot();
             }
         }
 
@@ -127,8 +126,8 @@ public class AnchorMacroAddon implements UnicornAddon {
             return;
         }
 
-        if (player.getInventory().selected != glowSlot) {
-            player.getInventory().selected = glowSlot;
+        if (player.getInventory().getSelectedSlot() != glowSlot) {
+            player.getInventory().setSelectedSlot(glowSlot);
             lastActionMs = now;
             status = "Switching to glowstone";
             return;
@@ -150,8 +149,8 @@ public class AnchorMacroAddon implements UnicornAddon {
         if (AUTO_EXPLODE) {
             int glowSlot = findItemInHotbar(player, Items.GLOWSTONE);
             if (glowSlot != -1) {
-                if (player.getInventory().selected != glowSlot) {
-                    player.getInventory().selected = glowSlot;
+                if (player.getInventory().getSelectedSlot() != glowSlot) {
+                    player.getInventory().setSelectedSlot(glowSlot);
                     lastActionMs = now;
                     status = "Switching to glowstone";
                     return;
@@ -165,8 +164,8 @@ public class AnchorMacroAddon implements UnicornAddon {
         }
 
         int totemSlot = Math.max(0, Math.min(8, TOTEM_SLOT - 1));
-        if (player.getInventory().selected != totemSlot) {
-            player.getInventory().selected = totemSlot;
+        if (player.getInventory().getSelectedSlot() != totemSlot) {
+            player.getInventory().setSelectedSlot(totemSlot);
             lastActionMs = now;
             status = "Switching to totem slot";
         } else {
@@ -194,7 +193,7 @@ public class AnchorMacroAddon implements UnicornAddon {
 
     private void reset(LocalPlayer player) {
         if (savedSlot >= 0 && savedSlot < 9 && player != null) {
-            player.getInventory().selected = savedSlot;
+            player.getInventory().setSelectedSlot(savedSlot);
         }
         lastActionMs = 0L;
         lastAnchorPos = null;
