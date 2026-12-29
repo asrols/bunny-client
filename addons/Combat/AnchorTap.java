@@ -1,206 +1,258 @@
-/*
- * Decompiled with CFR 0.152.
- * 
- * Could not load the following classes:
- *  com.larpclient.loader.features.combat.AnchorTapFactory
- *  net.minecraft.class_2246
- *  net.minecraft.class_239
- *  net.minecraft.class_3965
- */
-package com.larpclient.module.modules.combat;
+import id.unicorn.UnicornAddon;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.RespawnAnchorBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 
-import com.larpclient.control.InteractionController;
-import com.larpclient.control.PlacementControl;
-import com.larpclient.loader.AnchorCycle;
-import com.larpclient.loader.features.combat.AnchorTapFactory;
-import com.larpclient.module.Category;
-import com.larpclient.module.Module;
-import com.larpclient.module.NetworkImpact;
-import com.larpclient.module.setting.BooleanSetting;
-import com.larpclient.module.setting.ModeSetting;
-import com.larpclient.module.setting.NumberSetting;
-import com.larpclient.render.LarpLog;
-import java.util.Objects;
-import java.util.Set;
-import java.util.function.Supplier;
-import net.minecraft.class_2246;
-import net.minecraft.class_239;
-import net.minecraft.class_3965;
+public class AnchorTapAddon implements UnicornAddon {
 
-public final class AnchorTap
-extends Module {
-    private static AnchorTap J;
-    private final NumberSetting c = this.addSetting(new NumberSetting("Delay", "Ticks between executed anchor steps", 0.0, 0.0, 20.0, 1.0));
-    private final BooleanSetting N = this.addSetting(new BooleanSetting("Safe Anchor", "Place an obsidian shield between you and the anchor before detonation", false));
-    private final BooleanSetting p = this.addSetting(new BooleanSetting("Air Replace", "Replace the removed anchor once after detonation", false));
-    private final NumberSetting T = this.addSetting(new NumberSetting("Range", "Reach capped by native block interaction distance", 4.1, 1.0, 6.0, 0.1));
-    private final ModeSetting g = this.addSetting(new ModeSetting("Rotation", "Visible turns the real view; Crosshair waits for your aim", "Visible", "Visible", "Crosshair"));
-    private final BooleanSetting R = this.addSetting(new BooleanSetting("Auto Switch", "Use hotbar items and restore the selected slot after each step", true));
-    private static final boolean P;
-    private static Supplier<AnchorCycle> t;
-    private static Supplier<AnchorCycle> Y;
-    private AnchorCycle j;
-    private final View S = new View();
-    private boolean k;
-    private String z = "Aim at an anchor and press Use";
+    private static final int DELAY_TICKS = 0;
+    private static final boolean SAFE_ANCHOR = false;
+    private static final boolean AIR_REPLACE = false;
+    private static final double RANGE = 4.1;
+    private static final boolean AUTO_SWITCH = true;
 
-    public AnchorTap() {
-        super("AnchorTap", "Charges and blows up an anchor when you press use", Category.COMBAT, -1);
-        J = this;
+    private String status = "Aim at an anchor and press Use";
+    private boolean wasUseDown = false;
+    private BlockPos activeAnchor = null;
+    private int step = 0;
+    private int delayCounter = 0;
+    private int savedSlot = -1;
+
+    @Override
+    public String name() {
+        return "AnchorTap";
     }
 
-    /*
-     * Enabled force condition propagation
-     * Lifted jumps to return sites
-     */
-    public static boolean interceptManualUse() {
-        AnchorTap anchorTap = J;
-        if (anchorTap == null) return false;
-        if (!anchorTap.isRuntimeActive()) return false;
-        if (!InteractionController.allowed()) {
-            return false;
+    @Override
+    public String hudText(Minecraft mc) {
+        return status;
+    }
+
+    @Override
+    public void tick(Minecraft mc) {
+        LocalPlayer player = mc.player;
+        Level level = mc.level;
+
+        if (player == null || level == null) {
+            status = "Waiting for world";
+            reset();
+            return;
         }
-        AnchorCycle anchorCycle = anchorTap.a();
-        if (anchorCycle == null) {
-            return false;
+
+        if (!player.isAlive() || player.isSpectator()) {
+            status = "Player unavailable";
+            reset();
+            return;
         }
-        if (anchorCycle.active()) {
-            return true;
+
+        if (mc.screen != null) {
+            status = "Menu open";
+            reset();
+            return;
         }
-        class_239 class_2392 = AnchorTap.mc.field_1765;
-        if (!(class_2392 instanceof class_3965)) return false;
-        class_3965 class_39652 = (class_3965)class_2392;
-        if (!AnchorTap.mc.field_1690.field_1904.method_1434()) return false;
-        if (!AnchorTap.mc.field_1687.method_8320(class_39652.method_17777()).method_27852(class_2246.field_23152)) return false;
+
+        if (!mc.mouseHandler.isMouseGrabbed()) {
+            status = "Mouse not captured";
+            reset();
+            return;
+        }
+
+        boolean useDown = mc.options.keyUse.isDown();
+        boolean justPressed = useDown && !wasUseDown;
+        wasUseDown = useDown;
+
+        if (!useDown && activeAnchor == null) {
+            status = "Aim at an anchor and press Use";
+            return;
+        }
+
+        if (activeAnchor == null) {
+            if (!justPressed) {
+                status = "Aim at an anchor and press Use";
+                return;
+            }
+            BlockHitResult hit = getAnchorHit(mc);
+            if (hit == null) {
+                status = "Target is not an anchor";
+                return;
+            }
+            BlockPos pos = hit.getBlockPos();
+            BlockState state = level.getBlockState(pos);
+            if (!(state.getBlock() instanceof RespawnAnchorBlock)) {
+                status = "Block is not a respawn anchor";
+                return;
+            }
+            if (!isWithinRange(player, pos)) {
+                status = "Anchor out of range";
+                return;
+            }
+            activeAnchor = pos;
+            step = 0;
+            delayCounter = DELAY_TICKS;
+            savedSlot = player.getInventory().selected;
+            status = "Anchor tap started";
+            return;
+        }
+
+        if (delayCounter > 0) {
+            delayCounter--;
+            return;
+        }
+
+        if (level.getBlockState(activeAnchor).getBlock() != Blocks.RESPAWN_ANCHOR) {
+            status = "Anchor removed";
+            finish(player);
+            return;
+        }
+
+        BlockState state = level.getBlockState(activeAnchor);
+        int charge = state.getValue(RespawnAnchorBlock.CHARGE);
+
+        switch (step) {
+            case 0 -> {
+                if (charge > 0) {
+                    step = 2;
+                    delayCounter = DELAY_TICKS;
+                    status = "Anchor already charged";
+                } else {
+                    step = 1;
+                    delayCounter = DELAY_TICKS;
+                    status = "Charging anchor";
+                }
+            }
+            case 1 -> {
+                if (charge >= 1) {
+                    step = 2;
+                    delayCounter = DELAY_TICKS;
+                    status = "Anchor charged";
+                } else {
+                    if (!chargeAnchor(mc, player, activeAnchor)) {
+                        status = "No glowstone in hotbar";
+                        finish(player);
+                        return;
+                    }
+                    delayCounter = DELAY_TICKS;
+                }
+            }
+            case 2 -> {
+                if (SAFE_ANCHOR) {
+                    if (!placeShield(mc, player, activeAnchor)) {
+                        status = "No obsidian in hotbar";
+                    }
+                }
+                step = 3;
+                delayCounter = DELAY_TICKS;
+                status = "Detonating anchor";
+            }
+            case 3 -> {
+                BlockHitResult hit = new BlockHitResult(
+                        net.minecraft.world.phys.Vec3.atCenterOf(activeAnchor),
+                        Direction.UP,
+                        activeAnchor,
+                        false
+                );
+                mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+                player.swing(InteractionHand.MAIN_HAND);
+                step = 4;
+                delayCounter = DELAY_TICKS;
+                status = "Anchor detonated";
+            }
+            case 4 -> {
+                if (AIR_REPLACE) {
+                    placeShield(mc, player, activeAnchor);
+                }
+                finish(player);
+                status = "Anchor tap complete";
+            }
+            default -> finish(player);
+        }
+    }
+
+    private boolean chargeAnchor(Minecraft mc, LocalPlayer player, BlockPos pos) {
+        int glowSlot = findItemInHotbar(player, Items.GLOWSTONE);
+        if (glowSlot == -1) return false;
+        if (AUTO_SWITCH && player.getInventory().selected != glowSlot) {
+            player.getInventory().selected = glowSlot;
+        }
+        BlockHitResult hit = new BlockHitResult(
+                net.minecraft.world.phys.Vec3.atCenterOf(pos),
+                Direction.UP,
+                pos,
+                false
+        );
+        mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+        player.swing(InteractionHand.MAIN_HAND);
         return true;
     }
 
-    @Override
-    public String getStatus() {
-        return this.z;
+    private boolean placeShield(Minecraft mc, LocalPlayer player, BlockPos anchorPos) {
+        int obsidianSlot = findItemInHotbar(player, Items.OBSIDIAN);
+        if (obsidianSlot == -1) return false;
+        if (AUTO_SWITCH && player.getInventory().selected != obsidianSlot) {
+            player.getInventory().selected = obsidianSlot;
+        }
+        BlockPos shieldPos = anchorPos.above();
+        if (mc.level.getBlockState(shieldPos).isAir()) {
+            BlockHitResult hit = new BlockHitResult(
+                    net.minecraft.world.phys.Vec3.atCenterOf(shieldPos),
+                    Direction.UP,
+                    shieldPos,
+                    false
+            );
+            mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+            player.swing(InteractionHand.MAIN_HAND);
+            return true;
+        }
+        return false;
     }
 
-    @Override
-    public Module.TickPhase getTickPhase() {
-        return Module.TickPhase.INTENT;
+    private BlockHitResult getAnchorHit(Minecraft mc) {
+        HitResult hit = mc.hitResult;
+        if (!(hit instanceof BlockHitResult blockHit)) return null;
+        if (blockHit.getType() != HitResult.Type.BLOCK) return null;
+        if (blockHit.getDirection() == Direction.DOWN) return null;
+        return blockHit;
     }
 
-    @Override
-    public Set<NetworkImpact> getNetworkImpacts() {
-        return Set.of(NetworkImpact.SERVER_STATE_MODIFYING);
+    private boolean isWithinRange(LocalPlayer player, BlockPos pos) {
+        double distSq = player.getEyePosition().distanceToSqr(
+                net.minecraft.world.phys.Vec3.atCenterOf(pos)
+        );
+        return distSq <= RANGE * RANGE;
     }
 
-    @Override
-    public void onTick() {
-        PlacementControl.cancel(this);
-        if (!InteractionController.allowed() || !mc.method_1569()) {
-            this.i("Anchor interaction suspended");
-            return;
+    private int findItemInHotbar(LocalPlayer player, Item item) {
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = player.getInventory().getItem(i);
+            if (!stack.isEmpty() && stack.is(item)) {
+                return i;
+            }
         }
-        boolean bl = AnchorTap.mc.field_1690.field_1904.method_1434();
-        boolean bl2 = bl && !this.k;
-        this.k = bl;
-        AnchorCycle anchorCycle = this.T();
-        if (anchorCycle == null) {
-            this.i("Waiting for the feature to load");
-            return;
-        }
-        anchorCycle.tick(this.S, bl2);
+        return -1;
     }
 
-    private AnchorCycle T() {
-        if (P) {
-            return t == null ? null : t.get();
+    private void finish(LocalPlayer player) {
+        if (AUTO_SWITCH && savedSlot >= 0 && savedSlot < 9) {
+            player.getInventory().selected = savedSlot;
         }
-        if (this.j == null) {
-            this.j = new AnchorTapFactory();
-        }
-        return this.j;
+        reset();
     }
 
-    private AnchorCycle a() {
-        return P ? (Y == null ? null : Y.get()) : this.T();
-    }
-
-    public static void useStreamedCycle(Supplier<AnchorCycle> supplier, Supplier<AnchorCycle> supplier2) {
-        if (!P) {
-            throw new IllegalStateException("The streamed AnchorTap host requires its bootstrap marker");
-        }
-        t = Objects.requireNonNull(supplier);
-        Y = Objects.requireNonNull(supplier2);
-    }
-
-    private void i(String string) {
-        AnchorCycle anchorCycle = this.a();
-        if (anchorCycle != null) {
-            anchorCycle.clear(this.S, string);
-            return;
-        }
-        PlacementControl.cancel(this);
-        this.z = string;
-    }
-
-    @Override
-    public void onEnable() {
-        this.k = AnchorTap.mc.field_1724 != null && AnchorTap.mc.field_1690.field_1904.method_1434();
-        this.i("Aim at an anchor and press Use");
-        LarpLog.debug("AnchorTap", "Anchor use handler active", new Object[0]);
-    }
-
-    @Override
-    public void onDisable() {
-        this.i("Anchor intents cleared");
-        this.k = false;
-    }
-
-    static {
-        P = AnchorTap.class.getResource("/larp-visuals-streamed.marker") != null;
-    }
-
-    private final class View
-    implements AnchorCycle.Host {
-        private View() {
-        }
-
-        @Override
-        public Module module() {
-            return AnchorTap.this;
-        }
-
-        @Override
-        public int delay() {
-            return ((Double)AnchorTap.this.c.getValue()).intValue();
-        }
-
-        @Override
-        public boolean safeAnchor() {
-            return (Boolean)AnchorTap.this.N.getValue();
-        }
-
-        @Override
-        public boolean airReplace() {
-            return (Boolean)AnchorTap.this.p.getValue();
-        }
-
-        @Override
-        public double range() {
-            return (Double)AnchorTap.this.T.getValue();
-        }
-
-        @Override
-        public boolean visible() {
-            return AnchorTap.this.g.is("Visible");
-        }
-
-        @Override
-        public boolean autoSwitch() {
-            return (Boolean)AnchorTap.this.R.getValue();
-        }
-
-        @Override
-        public void status(String string) {
-            AnchorTap.this.z = string;
-        }
+    private void reset() {
+        activeAnchor = null;
+        step = 0;
+        delayCounter = 0;
+        savedSlot = -1;
     }
 }
-
