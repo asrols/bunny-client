@@ -1,221 +1,193 @@
-/*
- * Decompiled with CFR 0.152.
- * 
- * Could not load the following classes:
- *  com.larpclient.loader.features.combat.AnchorMacroFactory
- *  net.minecraft.class_12206
- *  net.minecraft.class_2246
- *  net.minecraft.class_2338
- *  net.minecraft.class_239
- *  net.minecraft.class_239$class_240
- *  net.minecraft.class_3965
- */
-package com.larpclient.module.modules.combat;
+import id.unicorn.UnicornAddon;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.RespawnAnchorBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 
-import com.larpclient.control.ControlServices;
-import com.larpclient.control.InteractionController;
-import com.larpclient.control.PlacementControl;
-import com.larpclient.loader.AnchorPress;
-import com.larpclient.loader.features.combat.AnchorMacroFactory;
-import com.larpclient.module.Category;
-import com.larpclient.module.Module;
-import com.larpclient.module.NetworkImpact;
-import com.larpclient.module.modules.combat.AnchorTap;
-import com.larpclient.module.setting.BooleanSetting;
-import com.larpclient.module.setting.NumberSetting;
-import com.larpclient.render.LarpLog;
-import java.util.Objects;
-import java.util.Set;
-import java.util.function.Supplier;
-import net.minecraft.class_12206;
-import net.minecraft.class_2246;
-import net.minecraft.class_2338;
-import net.minecraft.class_239;
-import net.minecraft.class_3965;
+public class AnchorMacroAddon implements UnicornAddon {
 
-public final class AnchorMacro
-extends Module {
-    private static AnchorMacro n;
-    private final NumberSetting J = this.addSetting(new NumberSetting("Delay", "Milliseconds to wait after a slot switch before using the anchor", 0.0, 0.0, 500.0, 5.0));
-    private final NumberSetting t = this.addSetting(new NumberSetting("Charge Delay", "Minimum milliseconds between glowstone charges", 0.0, 0.0, 500.0, 5.0));
-    private final NumberSetting b = this.addSetting(new NumberSetting("Totem Slot", "Hotbar slot to move to once the anchor is charged", 1.0, 1.0, 9.0, 1.0));
-    private final BooleanSetting Q = this.addSetting(new BooleanSetting("Auto Explode", "Detonate the charged anchor from the totem slot", false));
-    private final BooleanSetting Y = this.addSetting(new BooleanSetting("Spam", "Keep working on anchors while Use stays held; off needs a new press for each one", true));
-    private static final boolean W;
-    private static Supplier<AnchorPress> L;
-    private static Supplier<AnchorPress> K;
-    private AnchorPress k;
-    private final View v = new View();
-    private String F = "Hold Use on an anchor";
+    private static final int CHARGE_DELAY_MS = 0;
+    private static final int SWITCH_DELAY_MS = 0;
+    private static final int TOTEM_SLOT = 8;
+    private static final boolean AUTO_EXPLODE = false;
 
-    public AnchorMacro() {
-        super("Anchor Macro", "Hold use on an anchor to charge it, then it switches to your totem slot", Category.COMBAT, -1);
-        n = this;
-    }
+    private String status = "Hold Use on an anchor";
+    private long lastActionMs = 0L;
+    private BlockPos lastAnchorPos = null;
 
-    public static boolean interceptManualUse() {
-        AnchorMacro anchorMacro = n;
-        if (anchorMacro == null || !anchorMacro.isRuntimeActive() || anchorMacro.j()) {
-            return false;
-        }
-        AnchorPress anchorPress = anchorMacro.H();
-        if (anchorPress == null) {
-            return false;
-        }
-        return anchorPress.claimed() || AnchorMacro.mc.field_1690.field_1904.method_1434() && anchorMacro.Z() != null;
+    @Override
+    public String name() {
+        return "Anchor Macro";
     }
 
     @Override
-    public String getStatus() {
-        return this.F;
+    public String hudText(Minecraft mc) {
+        return status;
     }
 
     @Override
-    public Module.TickPhase getTickPhase() {
-        return Module.TickPhase.INTENT;
-    }
+    public void tick(Minecraft mc) {
+        LocalPlayer player = mc.player;
+        Level level = mc.level;
 
-    @Override
-    public Set<NetworkImpact> getNetworkImpacts() {
-        return Set.of(NetworkImpact.SERVER_STATE_MODIFYING);
-    }
-
-    @Override
-    public void onTick() {
-        PlacementControl.cancel(this);
-        if (!InteractionController.allowed() || !mc.method_1569()) {
-            this.n("Anchor interaction suspended");
+        if (player == null || level == null) {
+            status = "Waiting for world";
+            reset();
             return;
         }
-        if (this.j()) {
-            this.n("AnchorTap handles anchors while it is enabled");
+
+        if (!player.isAlive() || player.isSpectator()) {
+            status = "Player unavailable";
+            reset();
             return;
         }
-        if (!AnchorMacro.mc.field_1690.field_1904.method_1434()) {
-            this.n("Hold Use on an anchor");
+
+        if (mc.screen != null) {
+            status = "Menu open";
+            reset();
             return;
         }
-        AnchorPress anchorPress = this.S();
-        if (anchorPress == null) {
-            this.n("Waiting for the feature to load");
+
+        if (!mc.mouseHandler.isMouseGrabbed()) {
+            status = "Mouse not captured";
+            reset();
             return;
         }
-        anchorPress.tick(this.v, System.currentTimeMillis());
+
+        if (!mc.options.keyUse.isDown()) {
+            status = "Hold Use on an anchor";
+            reset();
+            return;
+        }
+
+        BlockHitResult hit = getAnchorHit(mc);
+        if (hit == null) {
+            status = "Target is not an anchor";
+            reset();
+            return;
+        }
+
+        BlockPos pos = hit.getBlockPos();
+        BlockState state = level.getBlockState(pos);
+
+        if (!(state.getBlock() instanceof RespawnAnchorBlock)) {
+            status = "Block is not a respawn anchor";
+            reset();
+            return;
+        }
+
+        int charge = state.getValue(RespawnAnchorBlock.CHARGE);
+        boolean charged = charge > 0;
+
+        if (!charged) {
+            handleCharge(mc, player, pos, hit);
+        } else {
+            handleCharged(mc, player, pos);
+        }
     }
 
-    private class_3965 Z() {
-        class_3965 class_39652;
-        class_239 class_2392;
-        if (!InteractionController.allowed() || !mc.method_1569() || AnchorMacro.mc.field_1724.method_6115() || AnchorMacro.mc.field_1724.method_21823() || !((class_2392 = AnchorMacro.mc.field_1765) instanceof class_3965) || (class_39652 = (class_3965)class_2392).method_17783() != class_239.class_240.field_1332) {
-            return null;
+    private void handleCharge(Minecraft mc, LocalPlayer player, BlockPos pos, BlockHitResult hit) {
+        if (lastAnchorPos == null || !lastAnchorPos.equals(pos)) {
+            lastAnchorPos = pos;
+            lastActionMs = 0L;
         }
-        class_2392 = class_39652.method_17777();
-        if (!AnchorMacro.mc.field_1687.method_8320((class_2338)class_2392).method_27852(class_2246.field_23152) || Boolean.TRUE.equals(AnchorMacro.mc.field_1687.method_75728().method_75697(class_12206.field_63757, (class_2338)class_2392))) {
-            return null;
+
+        long now = System.currentTimeMillis();
+        if (now - lastActionMs < CHARGE_DELAY_MS) {
+            status = "Charging...";
+            return;
         }
-        return class_39652;
+
+        int glowSlot = findItemInHotbar(player, Items.GLOWSTONE);
+        if (glowSlot == -1) {
+            status = "No glowstone in hotbar";
+            return;
+        }
+
+        if (player.getInventory().selected != glowSlot) {
+            player.getInventory().selected = glowSlot;
+            lastActionMs = now;
+            status = "Switching to glowstone";
+            return;
+        }
+
+        mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+        player.swing(InteractionHand.MAIN_HAND);
+        lastActionMs = now;
+        status = "Charging anchor";
     }
 
-    private boolean j() {
-        AnchorTap anchorTap = ControlServices.module(AnchorTap.class);
-        return anchorTap != null && anchorTap.isRuntimeActive();
+    private void handleCharged(Minecraft mc, LocalPlayer player, BlockPos pos) {
+        if (lastAnchorPos == null || !lastAnchorPos.equals(pos)) {
+            lastAnchorPos = pos;
+            lastActionMs = 0L;
+        }
+
+        long now = System.currentTimeMillis();
+        if (now - lastActionMs < SWITCH_DELAY_MS) {
+            status = "Anchor charged";
+            return;
+        }
+
+        if (AUTO_EXPLODE) {
+            int glowSlot = findItemInHotbar(player, Items.GLOWSTONE);
+            if (glowSlot != -1) {
+                if (player.getInventory().selected != glowSlot) {
+                    player.getInventory().selected = glowSlot;
+                    lastActionMs = now;
+                    status = "Switching to glowstone";
+                    return;
+                }
+                BlockHitResult hit = getAnchorHit(mc);
+                if (hit != null) {
+                    mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+                    player.swing(InteractionHand.MAIN_HAND);
+                    lastActionMs = now;
+                    status = "Detonating anchor";
+                    return;
+                }
+            }
+        }
+
+        int totemSlot = Math.max(0, Math.min(8, TOTEM_SLOT - 1));
+        if (player.getInventory().selected != totemSlot) {
+            player.getInventory().selected = totemSlot;
+            lastActionMs = now;
+            status = "Switching to totem slot";
+        } else {
+            status = "Anchor ready";
+        }
     }
 
-    private AnchorPress S() {
-        if (W) {
-            return L == null ? null : L.get();
-        }
-        if (this.k == null) {
-            this.k = new AnchorMacroFactory();
-        }
-        return this.k;
+    private BlockHitResult getAnchorHit(Minecraft mc) {
+        HitResult hit = mc.hitResult;
+        if (!(hit instanceof BlockHitResult blockHit)) return null;
+        if (blockHit.getType() != HitResult.Type.BLOCK) return null;
+        if (blockHit.getDirection() == Direction.DOWN) return null;
+        return blockHit;
     }
 
-    private AnchorPress H() {
-        return W ? (K == null ? null : K.get()) : this.S();
+    private int findItemInHotbar(LocalPlayer player, Item item) {
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = player.getInventory().getItem(i);
+            if (!stack.isEmpty() && stack.is(item)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
-    public static void useStreamedPress(Supplier<AnchorPress> supplier, Supplier<AnchorPress> supplier2) {
-        if (!W) {
-            throw new IllegalStateException("The streamed Anchor Macro host requires its bootstrap marker");
-        }
-        L = Objects.requireNonNull(supplier);
-        K = Objects.requireNonNull(supplier2);
-    }
-
-    private void n(String string) {
-        AnchorPress anchorPress = this.H();
-        if (anchorPress != null) {
-            anchorPress.endPress();
-        }
-        this.F = string;
-    }
-
-    @Override
-    public void onEnable() {
-        AnchorPress anchorPress = this.H();
-        if (anchorPress != null) {
-            anchorPress.reset();
-        }
-        this.n("Hold Use on an anchor");
-        LarpLog.info("AnchorMacro", "Enabled; totemSlot={}, autoExplode={}, spam={}, delay={}ms, chargeDelay={}ms", ((Double)this.b.getValue()).intValue(), this.Q.getValue(), this.Y.getValue(), ((Double)this.J.getValue()).intValue(), ((Double)this.t.getValue()).intValue());
-    }
-
-    @Override
-    public void onDisable() {
-        PlacementControl.cancel(this);
-        this.n("Hold Use on an anchor");
-        LarpLog.debug("AnchorMacro", "Anchor intents cleared", new Object[0]);
-    }
-
-    static {
-        W = AnchorMacro.class.getResource("/larp-visuals-streamed.marker") != null;
-    }
-
-    private final class View
-    implements AnchorPress.Host {
-        private View() {
-        }
-
-        @Override
-        public Module module() {
-            return AnchorMacro.this;
-        }
-
-        @Override
-        public long switchDelay() {
-            return Math.round((Double)AnchorMacro.this.J.getValue());
-        }
-
-        @Override
-        public long chargeDelay() {
-            return Math.round((Double)AnchorMacro.this.t.getValue());
-        }
-
-        @Override
-        public int totemSlot() {
-            return ((Double)AnchorMacro.this.b.getValue()).intValue() - 1;
-        }
-
-        @Override
-        public boolean autoExplode() {
-            return (Boolean)AnchorMacro.this.Q.getValue();
-        }
-
-        @Override
-        public boolean spam() {
-            return (Boolean)AnchorMacro.this.Y.getValue();
-        }
-
-        @Override
-        public class_3965 anchorTarget() {
-            return AnchorMacro.this.Z();
-        }
-
-        @Override
-        public void status(String string) {
-            AnchorMacro.this.F = string;
-        }
+    private void reset() {
+        lastActionMs = 0L;
+        lastAnchorPos = null;
     }
 }
-
