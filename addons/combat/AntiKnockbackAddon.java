@@ -1,17 +1,8 @@
+package id.unicorn.addons.combat;
+
 import id.unicorn.UnicornAddon;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
-import net.minecraft.world.InteractionHand;
-import net.minecraft.world.item.Item;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
-import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.RespawnAnchorBlock;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 public class AntiKnockbackAddon implements UnicornAddon {
@@ -20,6 +11,8 @@ public class AntiKnockbackAddon implements UnicornAddon {
     private static final double VERTICAL = 0.0;
 
     private String status = "Waiting for input";
+    private Vec3 lastDeltaMovement = Vec3.ZERO;
+    private boolean hadVelocity = false;
 
     @Override
     public String name() {
@@ -35,18 +28,42 @@ public class AntiKnockbackAddon implements UnicornAddon {
     public void tick(Minecraft mc) {
         LocalPlayer player = mc.player;
         if (player == null) {
-            status = "Waiting for world";
+            reset("Waiting for world");
             return;
         }
         if (!player.isAlive() || player.isSpectator()) {
-            status = "Player unavailable";
+            reset("Player unavailable");
             return;
         }
         if (mc.screen != null) {
-            status = "Menu open";
+            reset("Menu open");
             return;
         }
 
-        status = "Horizontal: " + HORIZONTAL + ", Vertical: " + VERTICAL;
+        Vec3 currentDelta = player.getDeltaMovement();
+        if (player.hurtTime > 0 && hadVelocity) {
+            double scaledX = currentDelta.x * clampFactor(HORIZONTAL);
+            double scaledY = currentDelta.y * clampFactor(VERTICAL);
+            double scaledZ = currentDelta.z * clampFactor(HORIZONTAL);
+            player.setDeltaMovement(scaledX, scaledY, scaledZ);
+            currentDelta = player.getDeltaMovement();
+        }
+
+        lastDeltaMovement = currentDelta;
+        hadVelocity = true;
+        status = String.format("KB H:%.2f V:%.2f (%.2f)", HORIZONTAL, VERTICAL, lastDeltaMovement.lengthSqr());
+    }
+
+    private void reset(String nextStatus) {
+        status = nextStatus;
+        lastDeltaMovement = Vec3.ZERO;
+        hadVelocity = false;
+    }
+
+    private double clampFactor(double value) {
+        if (Double.isNaN(value) || Double.isInfinite(value)) {
+            return 0.0;
+        }
+        return Math.max(0.0, Math.min(1.0, value));
     }
 }
