@@ -21,56 +21,73 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Locate and extract Unicorn project archive
+      - name: Find and prepare the actual Gradle project
         shell: bash
         run: |
           set -euo pipefail
-          archive="$(find . -maxdepth 1 -type f \( -iname '*unicorn*.zip' -o -iname 'mod.zip' \) -print | sort -V | tail -n 1)"
-          if [[ -z "$archive" ]]; then
-            echo "ERROR: No Unicorn project ZIP was found in the repository root."
-            echo "Upload the project ZIP beside this workflow, not inside a subfolder."
-            exit 1
+
+          # If the repository itself is the Gradle project, build it directly.
+          if [[ -f build.gradle && -f gradlew ]]; then
+            echo "PROJECT_DIR=." >> "$GITHUB_ENV"
+          else
+            mkdir -p mod
+            valid_archive=""
+
+            # Only accept ZIP files that actually contain build.gradle.
+            # This prevents this workflow ZIP from being selected as source.
+            while IFS= read -r candidate; do
+              [[ -n "$candidate" ]] || continue
+              if unzip -Z1 "$candidate" | grep -Eq '(^|/)build\.gradle$'; then
+                valid_archive="$candidate"
+                break
+              fi
+            done < <(find . -maxdepth 1 -type f -iname '*.zip' ! -iname '*workflow*.zip' -print | sort -V)
+
+            if [[ -z "$valid_archive" ]]; then
+              echo "ERROR: No source ZIP containing build.gradle was found."
+              echo "Upload UnicornClient-source.zip (the actual project source), not Unicorn-build-workflow.zip."
+              echo "ZIP files found:"
+              find . -maxdepth 1 -type f -iname '*.zip' -print | sort
+              exit 1
+            fi
+
+            echo "Extracting source archive: $valid_archive"
+            unzip -q -o "$valid_archive" -d mod
+
+            project_build_file="$(find mod -type f -name build.gradle -print -quit)"
+            if [[ -z "$project_build_file" ]]; then
+              echo "ERROR: build.gradle was not found after extracting $valid_archive"
+              find mod -maxdepth 4 -type f | sort | head -200
+              exit 1
+            fi
+
+            project_dir="$(dirname "$project_build_file")"
+            if [[ ! -f "$project_dir/gradlew" || ! -f "$project_dir/gradle/wrapper/gradle-wrapper.properties" ]]; then
+              echo "ERROR: Gradle wrapper is missing from $project_dir"
+              exit 1
+            fi
+
+            if [[ -d addons ]]; then
+              mkdir -p "$project_dir/src/addons"
+              cp -a addons/. "$project_dir/src/addons/"
+            fi
+
+            echo "PROJECT_DIR=$project_dir" >> "$GITHUB_ENV"
           fi
-
-          mkdir -p mod
-          unzip -q -o "$archive" -d mod
-
-          if [[ ! -f mod/build.gradle && -f mod/mod/build.gradle ]]; then
-            shopt -s dotglob
-            mv mod/mod/* mod/
-            rmdir mod/mod
-          fi
-
-          if [[ ! -f mod/build.gradle ]]; then
-            echo "ERROR: build.gradle was not found after extracting: $archive"
-            echo "Extracted files:"
-            find mod -maxdepth 3 -type f | sort | head -200
-            exit 1
-          fi
-
-          if [[ ! -f mod/gradlew || ! -f mod/gradle/wrapper/gradle-wrapper.properties ]]; then
-            echo "ERROR: Gradle wrapper files are missing from the extracted project."
-            exit 1
-          fi
-
-          if [[ -d addons ]]; then
-            mkdir -p mod/src/addons
-            cp -a addons/. mod/src/addons/
-          fi
-
-          echo "Project archive: $archive"
-          echo "Gradle project directory: mod"
-          ls -la mod
 
       - name: Build Unicorn Client
-        working-directory: mod
+        shell: bash
         run: |
+          set -euo pipefail
           chmod +x ./gradlew
           ./gradlew --no-daemon clean build
+        working-directory: ${{ env.PROJECT_DIR }}
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: unicorn-client
-          path: mod/build/libs/*.jar
+          path: |
+            mod/**/build/libs/*.jar
+            build/libs/*.jar
           if-no-files-found: error
