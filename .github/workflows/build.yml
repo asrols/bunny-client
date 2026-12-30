@@ -1,0 +1,76 @@
+name: Build Unicorn Client
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Locate and extract Unicorn project archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$(find . -maxdepth 1 -type f \( -iname '*unicorn*.zip' -o -iname 'mod.zip' \) -print | sort -V | tail -n 1)"
+          if [[ -z "$archive" ]]; then
+            echo "ERROR: No Unicorn project ZIP was found in the repository root."
+            echo "Upload the project ZIP beside this workflow, not inside a subfolder."
+            exit 1
+          fi
+
+          mkdir -p mod
+          unzip -q -o "$archive" -d mod
+
+          if [[ ! -f mod/build.gradle && -f mod/mod/build.gradle ]]; then
+            shopt -s dotglob
+            mv mod/mod/* mod/
+            rmdir mod/mod
+          fi
+
+          if [[ ! -f mod/build.gradle ]]; then
+            echo "ERROR: build.gradle was not found after extracting: $archive"
+            echo "Extracted files:"
+            find mod -maxdepth 3 -type f | sort | head -200
+            exit 1
+          fi
+
+          if [[ ! -f mod/gradlew || ! -f mod/gradle/wrapper/gradle-wrapper.properties ]]; then
+            echo "ERROR: Gradle wrapper files are missing from the extracted project."
+            exit 1
+          fi
+
+          if [[ -d addons ]]; then
+            mkdir -p mod/src/addons
+            cp -a addons/. mod/src/addons/
+          fi
+
+          echo "Project archive: $archive"
+          echo "Gradle project directory: mod"
+          ls -la mod
+
+      - name: Build Unicorn Client
+        working-directory: mod
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon clean build
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: unicorn-client
+          path: mod/build/libs/*.jar
+          if-no-files-found: error
