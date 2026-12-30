@@ -1,22 +1,52 @@
 name: build
-on: [push, workflow_dispatch]
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 25
-      - name: Ekstrak zip
+
+      - name: Sediakan source (zip Unicorn terbaru atau source terus di repo)
         run: |
           f=$(find . -maxdepth 1 -iname '*unicorn*.zip' | sort -V | tail -n 1)
-          if [ -z "$f" ]; then echo "Zip belum di-upload"; exit 1; fi
-          unzip -o "$f" -d mod
+          mkdir -p mod
+          if [ -n "$f" ]; then
+            echo "Guna $f"
+            unzip -o "$f" -d mod
+          elif [ -f build.gradle ]; then
+            tar --exclude=./mod --exclude=./.git -cf - . | tar -xf - -C mod
+          else
+            echo "Tiada zip Unicorn atau build.gradle"; exit 1
+          fi
+
+      - name: Gabung folder addons dan cs2knives
+        run: |
           if [ -d addons ]; then rm -rf mod/src/addons; cp -r addons mod/src/addons; fi
-      - run: cd mod && sh gradlew build
-      - uses: actions/upload-artifact@v4
+          if [ -d cs2knives ]; then
+            mkdir -p mod/src/main/resources/assets/cs2knives
+            cp -r cs2knives/. mod/src/main/resources/assets/cs2knives/
+          fi
+
+      - name: Build
+        run: cd mod && sh gradlew build --no-daemon --stacktrace
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
         with:
           name: unicorn-client
           path: mod/build/libs/*.jar
+          if-no-files-found: error
