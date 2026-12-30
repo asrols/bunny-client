@@ -11,24 +11,29 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RespawnAnchorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 
+/**
+ * UnicornClient Anchor Macro addon (ported from AnchorMacro.java with all external/decompiled dependencies removed).
+ * Charges a targeted Respawn Anchor with glowstone and switches to the configured totem hotbar slot.
+ */
 public class AnchorMacroAddon implements UnicornAddon {
 
-    private static final int SWITCH_DELAY_MS = 0;
-    private static final int CHARGE_DELAY_MS = 0;
-    private static final int TOTEM_SLOT = 8;
+    private static final long SWITCH_DELAY_MS = 0L;
+    private static final long CHARGE_DELAY_MS = 0L;
+    private static final int TOTEM_SLOT_1_TO_9 = 1;
     private static final boolean AUTO_EXPLODE = false;
     private static final boolean SPAM = true;
 
     private String status = "Hold Use on an anchor";
     private long lastActionMs = 0L;
-    private BlockPos lastAnchorPos = null;
-    private boolean wasUseDown = false;
-    private int savedSlot = -1;
+    private BlockPos activeAnchorPos = null;
+    private boolean wasUseHeld = false;
+    private int savedHotbarSlot = -1;
 
     @Override
     public String name() {
@@ -42,89 +47,84 @@ public class AnchorMacroAddon implements UnicornAddon {
 
     @Override
     public void tick(Minecraft mc) {
+        if (mc == null) {
+            return;
+        }
+
         LocalPlayer player = mc.player;
         Level level = mc.level;
         MultiPlayerGameMode gameMode = mc.gameMode;
 
         if (player == null || level == null || gameMode == null) {
-            status = "Waiting for world";
-            reset(player);
+            resetSlotAndState(player, "Waiting for world");
+            return;
+        }
+        if (!player.isAlive() || player.isSpectator() || player.isSleeping()) {
+            resetSlotAndState(player, "Anchor interaction suspended");
+            return;
+        }
+        if (mc.screen != null || mc.getOverlay() != null) {
+            resetSlotAndState(player, "Anchor interaction suspended");
+            return;
+        }
+        if (!mc.isWindowActive() || mc.mouseHandler == null || !mc.mouseHandler.isMouseGrabbed()) {
+            resetSlotAndState(player, "Anchor interaction suspended");
+            return;
+        }
+        if (player.isUsingItem()) {
+            resetSlotAndState(player, "Using item");
             return;
         }
 
-        if (!player.isAlive() || player.isSpectator()) {
-            status = "Player unavailable";
-            reset(player);
+        boolean useHeld = mc.options != null && mc.options.keyUse.isDown();
+        boolean justPressed = useHeld && !wasUseHeld;
+        wasUseHeld = useHeld;
+
+        if (!useHeld) {
+            resetSlotAndState(player, "Hold Use on an anchor");
             return;
         }
-
-        if (mc.screen != null) {
-            status = "Menu open";
-            reset(player);
-            return;
-        }
-
-        if (mc.mouseHandler == null || !mc.mouseHandler.isMouseGrabbed()) {
-            status = "Mouse not captured";
-            reset(player);
-            return;
-        }
-
-        boolean useDown = mc.options != null && mc.options.keyUse.isDown();
-        boolean justPressed = useDown && !wasUseDown;
-        wasUseDown = useDown;
-
         if (!SPAM && !justPressed) {
-            status = "Hold Use on an anchor";
+            status = "Release and press Use again";
             return;
         }
 
-        if (!useDown) {
-            status = "Hold Use on an anchor";
-            reset(player);
-            return;
-        }
-
-        BlockHitResult hit = getAnchorHit(mc);
+        BlockHitResult hit = getTargetedAnchor(mc, level);
         if (hit == null) {
-            status = "Target is not an anchor";
+            status = "Target is not a respawn anchor";
             return;
         }
 
         BlockPos pos = hit.getBlockPos();
         BlockState state = level.getBlockState(pos);
 
-        if (!(state.getBlock() instanceof RespawnAnchorBlock)) {
-            status = "Block is not a respawn anchor";
-            return;
-        }
-
-        if (lastAnchorPos == null || !lastAnchorPos.equals(pos)) {
-            lastAnchorPos = pos;
+        if (activeAnchorPos == null || !activeAnchorPos.equals(pos)) {
+            activeAnchorPos = pos;
             lastActionMs = 0L;
-            if (savedSlot < 0) {
-                savedSlot = player.getInventory().getSelectedSlot();
+            if (savedHotbarSlot < 0) {
+                savedHotbarSlot = player.getInventory().getSelectedSlot();
             }
         }
 
-        int charge = state.getValue(RespawnAnchorBlock.CHARGE);
-        boolean charged = charge > 0;
+        int charges = state.hasProperty(RespawnAnchorBlock.CHARGE)
+                ? state.getValue(RespawnAnchorBlock.CHARGE)
+                : 0;
 
-        if (!charged) {
-            handleCharge(gameMode, player, hit);
+        if (charges <= 0) {
+            chargeAnchor(gameMode, player, hit);
         } else {
-            handleCharged(gameMode, player, hit);
+            handleChargedAnchor(gameMode, player, hit);
         }
     }
 
-    private void handleCharge(MultiPlayerGameMode gameMode, LocalPlayer player, BlockHitResult hit) {
+    private void chargeAnchor(MultiPlayerGameMode gameMode, LocalPlayer player, BlockHitResult hit) {
         long now = System.currentTimeMillis();
         if (now - lastActionMs < CHARGE_DELAY_MS) {
             status = "Charging...";
             return;
         }
 
-        int glowSlot = findItemInHotbar(player, Items.GLOWSTONE);
+        int glowSlot = findInHotbar(player, Items.GLOWSTONE);
         if (glowSlot == -1) {
             status = "No glowstone in hotbar";
             return;
@@ -143,7 +143,7 @@ public class AnchorMacroAddon implements UnicornAddon {
         status = "Charging anchor";
     }
 
-    private void handleCharged(MultiPlayerGameMode gameMode, LocalPlayer player, BlockHitResult hit) {
+    private void handleChargedAnchor(MultiPlayerGameMode gameMode, LocalPlayer player, BlockHitResult hit) {
         long now = System.currentTimeMillis();
         if (now - lastActionMs < SWITCH_DELAY_MS) {
             status = "Anchor charged";
@@ -151,7 +151,7 @@ public class AnchorMacroAddon implements UnicornAddon {
         }
 
         if (AUTO_EXPLODE) {
-            int glowSlot = findItemInHotbar(player, Items.GLOWSTONE);
+            int glowSlot = findInHotbar(player, Items.GLOWSTONE);
             if (glowSlot != -1) {
                 if (player.getInventory().getSelectedSlot() != glowSlot) {
                     player.getInventory().setSelectedSlot(glowSlot);
@@ -167,7 +167,7 @@ public class AnchorMacroAddon implements UnicornAddon {
             }
         }
 
-        int totemSlot = Math.max(0, Math.min(8, TOTEM_SLOT - 1));
+        int totemSlot = Math.max(0, Math.min(8, TOTEM_SLOT_1_TO_9 - 1));
         if (player.getInventory().getSelectedSlot() != totemSlot) {
             player.getInventory().setSelectedSlot(totemSlot);
             lastActionMs = now;
@@ -177,36 +177,39 @@ public class AnchorMacroAddon implements UnicornAddon {
         }
     }
 
-    private BlockHitResult getAnchorHit(Minecraft mc) {
-        HitResult hit = mc.hitResult;
-        if (!(hit instanceof BlockHitResult blockHit)) {
+    private BlockHitResult getTargetedAnchor(Minecraft mc, Level level) {
+        HitResult result = mc.hitResult;
+        if (!(result instanceof BlockHitResult blockHit)) {
             return null;
         }
-        if (blockHit.getType() != HitResult.Type.BLOCK) {
+        if (blockHit.getType() != HitResult.Type.BLOCK || blockHit.getDirection() == Direction.DOWN) {
             return null;
         }
-        if (blockHit.getDirection() == Direction.DOWN) {
+        BlockPos pos = blockHit.getBlockPos();
+        BlockState state = level.getBlockState(pos);
+        if (!state.is(Blocks.RESPAWN_ANCHOR)) {
             return null;
         }
         return blockHit;
     }
 
-    private int findItemInHotbar(LocalPlayer player, Item item) {
-        for (int i = 0; i < 9; i++) {
-            ItemStack stack = player.getInventory().getItem(i);
+    private int findInHotbar(LocalPlayer player, Item item) {
+        for (int slot = 0; slot < 9; slot++) {
+            ItemStack stack = player.getInventory().getItem(slot);
             if (!stack.isEmpty() && stack.is(item)) {
-                return i;
+                return slot;
             }
         }
         return -1;
     }
 
-    private void reset(LocalPlayer player) {
-        if (savedSlot >= 0 && savedSlot < 9 && player != null) {
-            player.getInventory().setSelectedSlot(savedSlot);
+    private void resetSlotAndState(LocalPlayer player, String nextStatus) {
+        if (savedHotbarSlot >= 0 && savedHotbarSlot < 9 && player != null) {
+            player.getInventory().setSelectedSlot(savedHotbarSlot);
         }
+        savedHotbarSlot = -1;
+        activeAnchorPos = null;
         lastActionMs = 0L;
-        lastAnchorPos = null;
-        savedSlot = -1;
+        status = nextStatus;
     }
 }
