@@ -1,10 +1,6 @@
 package id.unicorn.addons.combat;
 
-import id.unicorn.BooleanSetting;
-import id.unicorn.Category;
-import id.unicorn.Module;
-import id.unicorn.NumberSetting;
-import id.unicorn.UnicornLog;
+import id.unicorn.UnicornAddon;
 import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -21,15 +17,23 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
-public final class AimAssistAddon extends Module {
+public final class AimAssistAddon implements UnicornAddon {
 
-    private static AimAssistAddon instance;
+    private static final double DEFAULT_RANGE = 4.0;
+    private static final double DEFAULT_FOV = 60.0;
+    private static final double DEFAULT_SPEED_DEG_PER_SEC = 60.0;
+    private static final boolean DEFAULT_WEAPONS_ONLY = true;
+    private static final boolean DEFAULT_VERTICAL = true;
+    private static final double SMOOTHING = 0.18;
+    private static final int SWITCH_COOLDOWN_TICKS = 5;
 
-    private final NumberSetting rangeSetting;
-    private final NumberSetting fovSetting;
-    private final NumberSetting speedSetting;
-    private final BooleanSetting weaponsOnlySetting;
-    private final BooleanSetting verticalSetting;
+    private static volatile AimAssistAddon instance;
+
+    private double range = DEFAULT_RANGE;
+    private double fov = DEFAULT_FOV;
+    private double speedDegPerSec = DEFAULT_SPEED_DEG_PER_SEC;
+    private boolean weaponsOnly = DEFAULT_WEAPONS_ONLY;
+    private boolean vertical = DEFAULT_VERTICAL;
 
     private LivingEntity currentTarget = null;
     private String statusText = "Waiting for input";
@@ -37,19 +41,10 @@ public final class AimAssistAddon extends Module {
     private String lastLoggedStatus = "";
     private long lastLogTimeMs = 0L;
     private long lastFrameTimeMs = 0L;
-    private double smoothedSpeedDegPerSec = 60.0;
+    private double smoothedSpeedDegPerSec = DEFAULT_SPEED_DEG_PER_SEC;
     private int switchCooldownTicks = 0;
 
     public AimAssistAddon() {
-        super("Aim Assist", Category.COMBAT, null);
-        describe("Gently pulls your aim toward targets while you're aiming.");
-
-        this.rangeSetting = addSetting(new NumberSetting("Range", 4.0, 3.0, 6.0, 0.1));
-        this.fovSetting = addSetting(new NumberSetting("FOV", 60.0, 10.0, 180.0, 5.0));
-        this.speedSetting = addSetting(new NumberSetting("Speed", 60.0, 10.0, 180.0, 5.0));
-        this.weaponsOnlySetting = addSetting(new BooleanSetting("Weapons Only", true));
-        this.verticalSetting = addSetting(new BooleanSetting("Vertical", true));
-
         instance = this;
     }
 
@@ -57,36 +52,38 @@ public final class AimAssistAddon extends Module {
         return instance;
     }
 
-    @Override
-    public void onEnable() {
-        resetState("Waiting for input");
-        lastLoggedStatus = "";
-        UnicornLog.info(
-                "AimAssist enabled; range=" + rangeSetting.get()
-                        + ", FOV=" + fovSetting.get()
-                        + ", speed=" + speedSetting.get()
-                        + ", weapons=" + weaponsOnlySetting.get()
-                        + ", vertical=" + verticalSetting.get()
-        );
+    public void configure(double range, double fov, double speedDegPerSec, boolean weaponsOnly, boolean vertical) {
+        this.range = Math.max(0.5, range);
+        this.fov = Math.max(1.0, Math.min(360.0, fov));
+        this.speedDegPerSec = Math.max(1.0, speedDegPerSec);
+        this.weaponsOnly = weaponsOnly;
+        this.vertical = vertical;
+        this.smoothedSpeedDegPerSec = this.speedDegPerSec;
+        this.statusText = "Settings changed";
+        this.rejectionReason = "";
+        logStatusIfChanged();
     }
 
     @Override
-    public void onDisable() {
-        resetState("Waiting for input");
+    public String name() {
+        return "Aim Assist";
     }
 
     @Override
-    public String getStatus() {
+    public String hudText(Minecraft mc) {
         return statusText + rejectionReason;
     }
 
     @Override
-    public void onTick() {
-        Minecraft client = Minecraft.getInstance();
-        LocalPlayer player = client.player;
-        Level level = client.level;
+    public void tick(Minecraft mc) {
+        if (mc == null) {
+            return;
+        }
 
-        String pauseReason = evaluatePauseReason(client, player, level);
+        LocalPlayer player = mc.player;
+        Level level = mc.level;
+
+        String pauseReason = evaluatePauseReason(mc, player, level);
         if (pauseReason != null) {
             resetState(pauseReason);
             logStatusIfChanged();
@@ -100,10 +97,10 @@ public final class AimAssistAddon extends Module {
         LivingEntity candidate = findBestTarget(player, level);
         if (candidate != currentTarget) {
             if (currentTarget != null && candidate != null) {
-                switchCooldownTicks = 5;
+                switchCooldownTicks = SWITCH_COOLDOWN_TICKS;
             }
             currentTarget = candidate;
-            smoothedSpeedDegPerSec = speedSetting.get();
+            smoothedSpeedDegPerSec = speedDegPerSec;
         }
 
         if (currentTarget == null) {
@@ -136,11 +133,14 @@ public final class AimAssistAddon extends Module {
 
     public static void onNativeAttack(Player attacker, Entity target) {
         AimAssistAddon addon = instance;
-        if (addon == null || !addon.isEnabled() || !addon.isInGame()) {
+        if (addon == null) {
             return;
         }
-        Minecraft client = Minecraft.getInstance();
-        LocalPlayer self = client.player;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) {
+            return;
+        }
+        LocalPlayer self = mc.player;
         if (self == null || attacker != self || !(target instanceof LivingEntity living)) {
             return;
         }
@@ -152,32 +152,35 @@ public final class AimAssistAddon extends Module {
 
     public static void onPositionCorrection(LocalPlayer player) {
         AimAssistAddon addon = instance;
-        Minecraft client = Minecraft.getInstance();
-        if (addon != null && player == client.player) {
+        if (addon == null) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && player == mc.player) {
             addon.resetState("Waiting for input");
         }
     }
 
-    private String evaluatePauseReason(Minecraft client, LocalPlayer player, Level level) {
-        if (!isInGame() || player == null || level == null || client.gameMode == null) {
+    private String evaluatePauseReason(Minecraft mc, LocalPlayer player, Level level) {
+        if (player == null || level == null || mc.gameMode == null) {
             return "Waiting for world";
         }
         if (!player.isAlive() || player.isSpectator() || player.isSleeping()) {
             return "Paused: player unavailable";
         }
-        if (client.screen != null || client.getOverlay() != null) {
+        if (mc.screen != null || mc.getOverlay() != null) {
             return "Paused: menu open";
         }
-        if (!client.isWindowActive() || client.mouseHandler == null || !client.mouseHandler.isMouseGrabbed()) {
+        if (!mc.isWindowActive() || mc.mouseHandler == null || !mc.mouseHandler.isMouseGrabbed()) {
             return "Paused: mouse not captured";
         }
-        if (client.getCameraEntity() != player) {
+        if (mc.getCameraEntity() != player) {
             return "Paused: camera is on another entity";
         }
-        if (player.isUsingItem() || (client.options != null && client.options.keyUse.isDown())) {
+        if (player.isUsingItem() || (mc.options != null && mc.options.keyUse.isDown())) {
             return "Paused: using an item";
         }
-        if (weaponsOnlySetting.get() && !hasMeleeWeapon(player)) {
+        if (weaponsOnly && !hasMeleeWeapon(player)) {
             return "Waiting for a melee weapon";
         }
         return null;
@@ -198,12 +201,11 @@ public final class AimAssistAddon extends Module {
     }
 
     private LivingEntity findBestTarget(LocalPlayer player, Level level) {
-        double maxRange = rangeSetting.get();
-        double halfFov = fovSetting.get() * 0.5;
+        double halfFov = fov * 0.5;
         Vec3 eyePos = player.getEyePosition();
         Vec3 lookVec = player.getLookAngle().normalize();
 
-        AABB searchBox = player.getBoundingBox().inflate(maxRange);
+        AABB searchBox = player.getBoundingBox().inflate(range);
         List<Player> candidates = level.getEntitiesOfClass(
                 Player.class,
                 searchBox,
@@ -216,7 +218,7 @@ public final class AimAssistAddon extends Module {
         for (Player candidate : candidates) {
             Vec3 aimPoint = getTargetAimPoint(candidate);
             double distance = eyePos.distanceTo(aimPoint);
-            if (distance > maxRange || distance <= 1.0e-4) {
+            if (distance > range || distance <= 1.0e-4) {
                 continue;
             }
 
@@ -238,14 +240,13 @@ public final class AimAssistAddon extends Module {
     }
 
     private String computeNearestRejection(LocalPlayer player, Level level) {
-        double maxRange = rangeSetting.get();
-        double halfFov = fovSetting.get() * 0.5;
+        double halfFov = fov * 0.5;
         Vec3 eyePos = player.getEyePosition();
         Vec3 lookVec = player.getLookAngle().normalize();
 
         List<Player> players = level.getEntitiesOfClass(
                 Player.class,
-                player.getBoundingBox().inflate(maxRange * 1.5),
+                player.getBoundingBox().inflate(range * 1.5),
                 p -> p != player && p.isAlive() && !p.isSpectator() && !p.isRemoved()
         );
 
@@ -266,8 +267,8 @@ public final class AimAssistAddon extends Module {
         if (nearest == null) {
             return "";
         }
-        if (nearestDist > maxRange) {
-            return String.format(" (nearest %.1fm > %.1fm)", nearestDist, maxRange);
+        if (nearestDist > range) {
+            return String.format(" (nearest %.1fm > %.1fm)", nearestDist, range);
         }
 
         Vec3 toTarget = getTargetAimPoint(nearest).subtract(eyePos).normalize();
@@ -308,14 +309,13 @@ public final class AimAssistAddon extends Module {
         float yawDelta = wrapDegrees(desiredYaw - currentYaw);
         float pitchDelta = desiredPitch - currentPitch;
 
-        double maxRange = Math.max(0.5, rangeSetting.get());
-        double distFactor = 1.0 - Math.min(1.0, horizontalDist / maxRange) * 0.3;
-        double targetSpeed = speedSetting.get() * distFactor;
-        smoothedSpeedDegPerSec += (targetSpeed - smoothedSpeedDegPerSec) * 0.18;
+        double distFactor = 1.0 - Math.min(1.0, horizontalDist / Math.max(0.5, range)) * 0.3;
+        double targetSpeed = speedDegPerSec * distFactor;
+        smoothedSpeedDegPerSec += (targetSpeed - smoothedSpeedDegPerSec) * SMOOTHING;
 
         float maxStep = (float) Math.max(0.05, Math.min(18.0, smoothedSpeedDegPerSec * deltaSec));
         float yawStep = Math.max(-maxStep, Math.min(maxStep, yawDelta));
-        float pitchStep = verticalSetting.get()
+        float pitchStep = vertical
                 ? Math.max(-maxStep, Math.min(maxStep, pitchDelta))
                 : 0.0f;
 
@@ -344,7 +344,7 @@ public final class AimAssistAddon extends Module {
         rejectionReason = "";
         currentTarget = null;
         lastFrameTimeMs = 0L;
-        smoothedSpeedDegPerSec = speedSetting.get();
+        smoothedSpeedDegPerSec = speedDegPerSec;
         switchCooldownTicks = 0;
     }
 
@@ -356,6 +356,5 @@ public final class AimAssistAddon extends Module {
         }
         lastLogTimeMs = nowMs;
         lastLoggedStatus = combined;
-        UnicornLog.info("AimAssist: " + combined);
     }
 }
