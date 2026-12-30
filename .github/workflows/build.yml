@@ -1,93 +1,34 @@
-name: Build Unicorn Client
-
-on:
-  push:
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
+name: build
+on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Java 21
-        uses: actions/setup-java@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
-
-      - name: Find and prepare the actual Gradle project
-        shell: bash
+          java-version: 25
+      - name: Locate project
         run: |
-          set -euo pipefail
-
-          # If the repository itself is the Gradle project, build it directly.
-          if [[ -f build.gradle && -f gradlew ]]; then
-            echo "PROJECT_DIR=." >> "$GITHUB_ENV"
-          else
-            mkdir -p mod
-            valid_archive=""
-
-            # Only accept ZIP files that actually contain build.gradle.
-            # This prevents this workflow ZIP from being selected as source.
-            while IFS= read -r candidate; do
-              [[ -n "$candidate" ]] || continue
-              if unzip -Z1 "$candidate" | grep -Eq '(^|/)build\.gradle$'; then
-                valid_archive="$candidate"
-                break
-              fi
-            done < <(find . -maxdepth 1 -type f -iname '*.zip' ! -iname '*workflow*.zip' -print | sort -V)
-
-            if [[ -z "$valid_archive" ]]; then
-              echo "ERROR: No source ZIP containing build.gradle was found."
-              echo "Upload UnicornClient-source.zip (the actual project source), not Unicorn-build-workflow.zip."
-              echo "ZIP files found:"
-              find . -maxdepth 1 -type f -iname '*.zip' -print | sort
-              exit 1
-            fi
-
-            echo "Extracting source archive: $valid_archive"
-            unzip -q -o "$valid_archive" -d mod
-
-            project_build_file="$(find mod -type f -name build.gradle -print -quit)"
-            if [[ -z "$project_build_file" ]]; then
-              echo "ERROR: build.gradle was not found after extracting $valid_archive"
-              find mod -maxdepth 4 -type f | sort | head -200
-              exit 1
-            fi
-
-            project_dir="$(dirname "$project_build_file")"
-            if [[ ! -f "$project_dir/gradlew" || ! -f "$project_dir/gradle/wrapper/gradle-wrapper.properties" ]]; then
-              echo "ERROR: Gradle wrapper is missing from $project_dir"
-              exit 1
-            fi
-
-            if [[ -d addons ]]; then
-              mkdir -p "$project_dir/src/addons"
-              cp -a addons/. "$project_dir/src/addons/"
-            fi
-
-            echo "PROJECT_DIR=$project_dir" >> "$GITHUB_ENV"
+          find_project() { find "$1" -maxdepth 3 -name build.gradle -printf '%d %h\n' 2>/dev/null | sort -n | head -n 1 | cut -d' ' -f2-; }
+          dir=$(find_project .)
+          if [ -z "$dir" ]; then
+            zip=$(find . -maxdepth 1 -iname '*unicorn*.zip' | sort -V | tail -n 1)
+            if [ -z "$zip" ]; then echo "No build.gradle and no UnicornClient zip in the repository"; ls -la; exit 1; fi
+            unzip -oq "$zip" -d extracted
+            dir=$(find_project extracted)
           fi
-
-      - name: Build Unicorn Client
-        shell: bash
-        run: |
-          set -euo pipefail
-          chmod +x ./gradlew
-          ./gradlew --no-daemon clean build
-        working-directory: ${{ env.PROJECT_DIR }}
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+          if [ -z "$dir" ]; then echo "The zip contains no build.gradle"; exit 1; fi
+          if [ -d addons ] && [ "$dir" != "." ]; then rm -rf "$dir/src/addons"; cp -r addons "$dir/src/addons"; fi
+          if [ -d addons ] && [ "$dir" = "." ]; then mkdir -p src/addons; cp -r addons/. src/addons/; fi
+          echo "PROJECT_DIR=$dir" >> "$GITHUB_ENV"
+      - name: Build
+        run: cd "$PROJECT_DIR" && sh gradlew build --stacktrace
+      - name: Check the jar exists
+        run: ls -l "$PROJECT_DIR"/build/libs/unicorn-client-*.jar
+      - uses: actions/upload-artifact@v4
         with:
           name: unicorn-client
-          path: |
-            mod/**/build/libs/*.jar
-            build/libs/*.jar
+          path: ${{ env.PROJECT_DIR }}/build/libs/*.jar
           if-no-files-found: error
