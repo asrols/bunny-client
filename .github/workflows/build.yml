@@ -1,4 +1,4 @@
-name: build
+name: Build Unicorn Client
 
 on:
   push:
@@ -14,37 +14,37 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 25
+          java-version: '21'
+          cache: gradle
 
-      - name: Sediakan source (zip Unicorn terbaru atau source terus di repo)
+      - name: Extract Unicorn source archive
+        shell: bash
         run: |
-          f=$(find . -maxdepth 1 -iname '*unicorn*.zip' | sort -V | tail -n 1)
+          set -euo pipefail
+          archive="$(find . -maxdepth 1 -type f -iname '*unicorn*.zip' -print | sort -V | tail -n 1)"
+          if [[ -z "$archive" ]]; then
+            echo "No Unicorn source ZIP found in repository root." >&2
+            exit 1
+          fi
           mkdir -p mod
-          if [ -n "$f" ]; then
-            echo "Guna $f"
-            unzip -o "$f" -d mod
-          elif [ -f build.gradle ]; then
-            tar --exclude=./mod --exclude=./.git -cf - . | tar -xf - -C mod
-          else
-            echo "Tiada zip Unicorn atau build.gradle"; exit 1
+          unzip -q -o "$archive" -d mod
+          if [[ -d addons ]]; then
+            rm -rf mod/src/addons
+            mkdir -p mod/src/addons
+            cp -R addons/. mod/src/addons/
           fi
+          test -f mod/gradlew
+          chmod +x mod/gradlew
 
-      - name: Gabung folder addons dan cs2knives
-        run: |
-          if [ -d addons ]; then rm -rf mod/src/addons; cp -r addons mod/src/addons; fi
-          if [ -d cs2knives ]; then
-            mkdir -p mod/src/main/resources/assets/cs2knives
-            cp -r cs2knives/. mod/src/main/resources/assets/cs2knives/
-          fi
+      - name: Build Fabric client
+        working-directory: mod
+        run: ./gradlew --no-daemon clean build
 
-      - name: Build
-        run: cd mod && sh gradlew build --no-daemon --stacktrace
-
-      - name: Upload jar
+      - name: Upload Unicorn JAR
         uses: actions/upload-artifact@v4
         with:
           name: unicorn-client
