@@ -1,13 +1,15 @@
 package id.unicorn.addons.combat;
 
+import id.unicorn.BooleanSetting;
 import id.unicorn.Category;
 import id.unicorn.Module;
 import id.unicorn.NumberSetting;
-import id.unicorn.BooleanSetting;
 import id.unicorn.UnicornLog;
 import java.util.List;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.AxeItem;
@@ -80,10 +82,11 @@ public final class AimAssistAddon extends Module {
 
     @Override
     public void onTick() {
-        LocalPlayer player = mc.player;
-        Level level = mc.level;
+        Minecraft client = Minecraft.getInstance();
+        LocalPlayer player = client.player;
+        Level level = client.level;
 
-        String pauseReason = evaluatePauseReason(player, level);
+        String pauseReason = evaluatePauseReason(client, player, level);
         if (pauseReason != null) {
             resetState(pauseReason);
             logStatusIfChanged();
@@ -131,12 +134,13 @@ public final class AimAssistAddon extends Module {
         logStatusIfChanged();
     }
 
-    public static void onNativeAttack(Player attacker, net.minecraft.world.entity.Entity target) {
+    public static void onNativeAttack(Player attacker, Entity target) {
         AimAssistAddon addon = instance;
-        if (addon == null || !addon.isRuntimeActive()) {
+        if (addon == null || !addon.isEnabled() || !addon.isInGame()) {
             return;
         }
-        LocalPlayer self = addon.mc.player;
+        Minecraft client = Minecraft.getInstance();
+        LocalPlayer self = client.player;
         if (self == null || attacker != self || !(target instanceof LivingEntity living)) {
             return;
         }
@@ -148,28 +152,29 @@ public final class AimAssistAddon extends Module {
 
     public static void onPositionCorrection(LocalPlayer player) {
         AimAssistAddon addon = instance;
-        if (addon != null && player == addon.mc.player) {
+        Minecraft client = Minecraft.getInstance();
+        if (addon != null && player == client.player) {
             addon.resetState("Waiting for input");
         }
     }
 
-    private String evaluatePauseReason(LocalPlayer player, Level level) {
-        if (!isInGame() || player == null || level == null || mc.gameMode == null) {
+    private String evaluatePauseReason(Minecraft client, LocalPlayer player, Level level) {
+        if (!isInGame() || player == null || level == null || client.gameMode == null) {
             return "Waiting for world";
         }
         if (!player.isAlive() || player.isSpectator() || player.isSleeping()) {
             return "Paused: player unavailable";
         }
-        if (mc.screen != null || mc.getOverlay() != null) {
+        if (client.screen != null || client.getOverlay() != null) {
             return "Paused: menu open";
         }
-        if (!mc.isWindowActive() || mc.mouseHandler == null || !mc.mouseHandler.isMouseGrabbed()) {
+        if (!client.isWindowActive() || client.mouseHandler == null || !client.mouseHandler.isMouseGrabbed()) {
             return "Paused: mouse not captured";
         }
-        if (mc.getCameraEntity() != player) {
+        if (client.getCameraEntity() != player) {
             return "Paused: camera is on another entity";
         }
-        if (player.isUsingItem() || (mc.options != null && mc.options.keyUse.isDown())) {
+        if (player.isUsingItem() || (client.options != null && client.options.keyUse.isDown())) {
             return "Paused: using an item";
         }
         if (weaponsOnlySetting.get() && !hasMeleeWeapon(player)) {
