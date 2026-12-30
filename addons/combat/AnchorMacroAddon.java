@@ -1,5 +1,8 @@
+package id.unicorn.addons.combat;
+
 import id.unicorn.UnicornAddon;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -41,8 +44,9 @@ public class AnchorMacroAddon implements UnicornAddon {
     public void tick(Minecraft mc) {
         LocalPlayer player = mc.player;
         Level level = mc.level;
+        MultiPlayerGameMode gameMode = mc.gameMode;
 
-        if (player == null || level == null) {
+        if (player == null || level == null || gameMode == null) {
             status = "Waiting for world";
             reset(player);
             return;
@@ -60,13 +64,13 @@ public class AnchorMacroAddon implements UnicornAddon {
             return;
         }
 
-        if (!mc.mouseHandler.isMouseGrabbed()) {
+        if (mc.mouseHandler == null || !mc.mouseHandler.isMouseGrabbed()) {
             status = "Mouse not captured";
             reset(player);
             return;
         }
 
-        boolean useDown = mc.options.keyUse.isDown();
+        boolean useDown = mc.options != null && mc.options.keyUse.isDown();
         boolean justPressed = useDown && !wasUseDown;
         wasUseDown = useDown;
 
@@ -107,13 +111,13 @@ public class AnchorMacroAddon implements UnicornAddon {
         boolean charged = charge > 0;
 
         if (!charged) {
-            handleCharge(mc, player, pos, hit);
+            handleCharge(gameMode, player, hit);
         } else {
-            handleCharged(mc, player, pos, hit);
+            handleCharged(gameMode, player, hit);
         }
     }
 
-    private void handleCharge(Minecraft mc, LocalPlayer player, BlockPos pos, BlockHitResult hit) {
+    private void handleCharge(MultiPlayerGameMode gameMode, LocalPlayer player, BlockHitResult hit) {
         long now = System.currentTimeMillis();
         if (now - lastActionMs < CHARGE_DELAY_MS) {
             status = "Charging...";
@@ -133,13 +137,13 @@ public class AnchorMacroAddon implements UnicornAddon {
             return;
         }
 
-        mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+        gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
         player.swing(InteractionHand.MAIN_HAND);
         lastActionMs = now;
         status = "Charging anchor";
     }
 
-    private void handleCharged(Minecraft mc, LocalPlayer player, BlockPos pos, BlockHitResult hit) {
+    private void handleCharged(MultiPlayerGameMode gameMode, LocalPlayer player, BlockHitResult hit) {
         long now = System.currentTimeMillis();
         if (now - lastActionMs < SWITCH_DELAY_MS) {
             status = "Anchor charged";
@@ -155,7 +159,7 @@ public class AnchorMacroAddon implements UnicornAddon {
                     status = "Switching to glowstone";
                     return;
                 }
-                mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+                gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
                 player.swing(InteractionHand.MAIN_HAND);
                 lastActionMs = now;
                 status = "Detonating anchor";
@@ -175,9 +179,15 @@ public class AnchorMacroAddon implements UnicornAddon {
 
     private BlockHitResult getAnchorHit(Minecraft mc) {
         HitResult hit = mc.hitResult;
-        if (!(hit instanceof BlockHitResult blockHit)) return null;
-        if (blockHit.getType() != HitResult.Type.BLOCK) return null;
-        if (blockHit.getDirection() == Direction.DOWN) return null;
+        if (!(hit instanceof BlockHitResult blockHit)) {
+            return null;
+        }
+        if (blockHit.getType() != HitResult.Type.BLOCK) {
+            return null;
+        }
+        if (blockHit.getDirection() == Direction.DOWN) {
+            return null;
+        }
         return blockHit;
     }
 
