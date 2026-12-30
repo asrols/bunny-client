@@ -12,7 +12,7 @@ import net.minecraft.world.item.Items;
 
 public class AutoTotemAddon implements UnicornAddon {
 
-    private static final int HEALTH_THRESHOLD = 10;
+    private static final float HEALTH_THRESHOLD = 10.0f;
     private static final boolean INCLUDE_ABSORPTION = false;
     private static final boolean HOTBAR_REFILL = false;
     private static final int HOTBAR_RESERVES = 1;
@@ -20,7 +20,6 @@ public class AutoTotemAddon implements UnicornAddon {
     private static final long SWAP_COOLDOWN_MS = 50L;
 
     private String status = "Waiting for input";
-    private int lastOffhandCount = -1;
     private boolean hadOffhandTotem = false;
     private long lastSwapMs = 0L;
 
@@ -36,45 +35,37 @@ public class AutoTotemAddon implements UnicornAddon {
 
     @Override
     public void tick(Minecraft mc) {
+        if (mc == null) {
+            return;
+        }
+
         LocalPlayer player = mc.player;
         MultiPlayerGameMode gameMode = mc.gameMode;
 
         if (player == null || gameMode == null) {
             status = "Waiting for world";
-            lastOffhandCount = -1;
             hadOffhandTotem = false;
             return;
         }
-
-        if (!player.isAlive() || player.isSpectator()) {
+        if (!player.isAlive() || player.isSpectator() || player.isSleeping()) {
             status = "Player unavailable";
-            lastOffhandCount = -1;
             hadOffhandTotem = false;
             return;
         }
-
-        if (mc.screen != null) {
+        if (mc.screen != null || mc.getOverlay() != null) {
             status = "Menu open";
             return;
         }
 
         ItemStack offhand = player.getOffhandItem();
         boolean hasOffhandTotem = isTotem(offhand);
-        int currentOffhandCount = hasOffhandTotem ? offhand.getCount() : 0;
-
         boolean totemPopped = hadOffhandTotem && !hasOffhandTotem;
         hadOffhandTotem = hasOffhandTotem;
-        lastOffhandCount = currentOffhandCount;
 
         boolean needsTotem = needsTotem(player);
 
-        if (hasOffhandTotem && !needsTotem) {
-            status = "Offhand ready";
-            return;
-        }
-
         if (hasOffhandTotem) {
-            status = "Offhand ready (low health)";
+            status = needsTotem ? "Offhand ready (low health)" : "Offhand ready";
             return;
         }
 
@@ -94,7 +85,7 @@ public class AutoTotemAddon implements UnicornAddon {
             return;
         }
 
-        if (equipToOffhand(mc, gameMode, player, totemSlot)) {
+        if (equipToOffhand(gameMode, player, totemSlot)) {
             lastSwapMs = now;
             status = totemPopped ? "Totem popped, equipping offhand" : "Equipping totem to offhand";
         } else {
@@ -104,7 +95,7 @@ public class AutoTotemAddon implements UnicornAddon {
 
     private boolean needsTotem(LocalPlayer player) {
         float health = player.getHealth();
-        float absorption = INCLUDE_ABSORPTION ? player.getAbsorptionAmount() : 0f;
+        float absorption = INCLUDE_ABSORPTION ? player.getAbsorptionAmount() : 0.0f;
         return health + absorption <= HEALTH_THRESHOLD;
     }
 
@@ -116,13 +107,11 @@ public class AutoTotemAddon implements UnicornAddon {
         Inventory inventory = player.getInventory();
         int reserved = Math.max(0, HOTBAR_RESERVES);
 
-        // Prefer main inventory slots first so hotbar reserves stay intact
         for (int i = 9; i < 36; i++) {
             if (isTotem(inventory.getItem(i))) {
                 return i;
             }
         }
-
         for (int i = 0; i < 9; i++) {
             if (i == inventory.getSelectedSlot() && reserved > 0) {
                 continue;
@@ -131,25 +120,20 @@ public class AutoTotemAddon implements UnicornAddon {
                 return i;
             }
         }
-
         if (reserved > 0) {
-            int currentSlot = inventory.getSelectedSlot();
-            if (currentSlot >= 0 && currentSlot < 9 && isTotem(inventory.getItem(currentSlot))) {
-                return currentSlot;
+            int current = inventory.getSelectedSlot();
+            if (current >= 0 && current < 9 && isTotem(inventory.getItem(current))) {
+                return current;
             }
         }
-
         return -1;
     }
 
-    private boolean equipToOffhand(Minecraft mc, MultiPlayerGameMode gameMode, LocalPlayer player, int sourceSlot) {
-        int containerId = player.inventoryMenu.containerId;
+    private boolean equipToOffhand(MultiPlayerGameMode gameMode, LocalPlayer player, int sourceSlot) {
         Inventory inventory = player.getInventory();
-
-        // Hotbar slots 0..8 map to container slots 36..44; main inventory 9..35 map to 9..35
         if (OFFHAND_KEY && sourceSlot >= 0 && sourceSlot < 9) {
-            int previousSlot = inventory.getSelectedSlot();
-            if (previousSlot != sourceSlot) {
+            int prev = inventory.getSelectedSlot();
+            if (prev != sourceSlot) {
                 inventory.setSelectedSlot(sourceSlot);
             }
             if (player.connection != null) {
@@ -159,14 +143,13 @@ public class AutoTotemAddon implements UnicornAddon {
                         player.getDirection()
                 ));
             }
-            if (previousSlot != sourceSlot) {
-                inventory.setSelectedSlot(previousSlot);
+            if (prev != sourceSlot) {
+                inventory.setSelectedSlot(prev);
             }
             return true;
         }
-
         int containerSlot = (sourceSlot < 9) ? (sourceSlot + 36) : sourceSlot;
-        gameMode.handleInventoryMouseClick(containerId, containerSlot, 40, ClickType.SWAP, player);
+        gameMode.handleInventoryMouseClick(player.inventoryMenu.containerId, containerSlot, 40, ClickType.SWAP, player);
         return true;
     }
 }
