@@ -1,5 +1,8 @@
+package id.unicorn.addons.combat;
+
 import id.unicorn.UnicornAddon;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -9,19 +12,20 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.RespawnAnchorBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 public class AntiTrapAddon implements UnicornAddon {
 
     private static final double RANGE = 4.5;
     private static final boolean ONLY_ON_GROUND = true;
+    private static final long PLACE_COOLDOWN_MS = 250L;
 
     private String status = "Waiting for input";
     private BlockPos lastCrystalPos = null;
+    private long lastPlaceMs = 0L;
 
     @Override
     public String name() {
@@ -37,20 +41,23 @@ public class AntiTrapAddon implements UnicornAddon {
     public void tick(Minecraft mc) {
         LocalPlayer player = mc.player;
         Level level = mc.level;
+        MultiPlayerGameMode gameMode = mc.gameMode;
 
-        if (player == null || level == null) {
+        if (player == null || level == null || gameMode == null) {
             status = "Waiting for world";
+            lastCrystalPos = null;
             return;
         }
         if (!player.isAlive() || player.isSpectator()) {
             status = "Player unavailable";
+            lastCrystalPos = null;
             return;
         }
         if (mc.screen != null) {
             status = "Menu open";
             return;
         }
-        if (!mc.mouseHandler.isMouseGrabbed()) {
+        if (mc.mouseHandler == null || !mc.mouseHandler.isMouseGrabbed()) {
             status = "Mouse not captured";
             return;
         }
@@ -69,18 +76,39 @@ public class AntiTrapAddon implements UnicornAddon {
         BlockPos basePos = feet.below();
         BlockState baseState = level.getBlockState(basePos);
 
-        if (baseState.getBlock() != Blocks.OBSIDIAN && baseState.getBlock() != Blocks.BEDROCK) {
+        if (!baseState.is(Blocks.OBSIDIAN) && !baseState.is(Blocks.BEDROCK)) {
             status = "Stand on obsidian or bedrock";
             return;
         }
 
-        if (lastCrystalPos != null && lastCrystalPos.equals(feet)) {
+        if (player.eyePosition().distanceTo(Vec3.atCenterOf(basePos)) > RANGE) {
+            status = "Out of range";
+            return;
+        }
+
+        BlockPos crystalSpace = basePos.above();
+        if (!level.getBlockState(crystalSpace).isAir()) {
+            status = "Space above base blocked";
+            return;
+        }
+
+        AABB crystalBox = new AABB(
+                crystalSpace.getX(), crystalSpace.getY(), crystalSpace.getZ(),
+                crystalSpace.getX() + 1.0, crystalSpace.getY() + 2.0, crystalSpace.getZ() + 1.0
+        );
+        if (!level.noEntityCollision(null, crystalBox)) {
+            status = "Entity blocking crystal";
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        if (lastCrystalPos != null && lastCrystalPos.equals(crystalSpace) && (now - lastPlaceMs) < PLACE_COOLDOWN_MS) {
             status = "Waiting for crystal spawn";
             return;
         }
 
         int previousSlot = player.getInventory().getSelectedSlot();
-        if (player.getInventory().getSelectedSlot() != crystalSlot) {
+        if (previousSlot != crystalSlot) {
             player.getInventory().setSelectedSlot(crystalSlot);
         }
 
@@ -91,12 +119,16 @@ public class AntiTrapAddon implements UnicornAddon {
                 false
         );
 
-        mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+        gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
         player.swing(InteractionHand.MAIN_HAND);
 
-        player.getInventory().setSelectedSlot(previousSlot);
-        lastCrystalPos = feet;
-        status = "Placed crystal at " + feet.toShortString();
+        if (previousSlot != crystalSlot) {
+            player.getInventory().setSelectedSlot(previousSlot);
+        }
+
+        lastCrystalPos = crystalSpace;
+        lastPlaceMs = now;
+        status = "Placed crystal at " + crystalSpace.toShortString();
     }
 
     private int findItemInHotbar(LocalPlayer player, Item item) {
