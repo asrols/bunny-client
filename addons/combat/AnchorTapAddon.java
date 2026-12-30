@@ -196,7 +196,7 @@ public final class AnchorTapAddon implements UnicornAddon {
         int prevSlot = player.getInventory().getSelectedSlot();
         int targetSlot = findHotbarSlot(player, requiredItem);
         if (targetSlot == -1) {
-            statusText = "Missing " + requiredItem.getDescription().getString();
+            statusText = "Missing " + requiredItem.getName().getString();
             return;
         }
         if (prevSlot != targetSlot) {
