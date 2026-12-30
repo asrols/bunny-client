@@ -1,4 +1,7 @@
+package id.unicorn.addons.combat;
+
 import id.unicorn.UnicornAddon;
+import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.tags.ItemTags;
@@ -10,7 +13,6 @@ import net.minecraft.world.item.MaceItem;
 import net.minecraft.world.item.TridentItem;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
-import java.util.List;
 
 public class AimAssistAddon implements UnicornAddon {
 
@@ -46,44 +48,32 @@ public class AimAssistAddon implements UnicornAddon {
         Level level = mc.level;
 
         if (player == null || level == null) {
-            status = "Waiting for world";
-            target = null;
-            smoothInit = false;
+            resetState("Waiting for world");
             return;
         }
 
         if (!player.isAlive() || player.isSpectator()) {
-            status = "Player unavailable";
-            target = null;
-            smoothInit = false;
+            resetState("Player unavailable");
             return;
         }
 
         if (mc.screen != null) {
-            status = "Menu open";
-            target = null;
-            smoothInit = false;
+            resetState("Menu open");
             return;
         }
 
-        if (!mc.mouseHandler.isMouseGrabbed()) {
-            status = "Mouse not captured";
-            target = null;
-            smoothInit = false;
+        if (mc.mouseHandler == null || !mc.mouseHandler.isMouseGrabbed()) {
+            resetState("Mouse not captured");
             return;
         }
 
         if (WEAPONS_ONLY && !hasWeapon(player)) {
-            status = "Waiting for weapon";
-            target = null;
-            smoothInit = false;
+            resetState("Waiting for weapon");
             return;
         }
 
         if (player.isUsingItem()) {
-            status = "Using item";
-            target = null;
-            smoothInit = false;
+            resetState("Using item");
             return;
         }
 
@@ -102,8 +92,12 @@ public class AimAssistAddon implements UnicornAddon {
         }
 
         if (target == null) {
-            status = "No target";
-            smoothInit = false;
+            resetState("No target");
+            return;
+        }
+
+        if (targetSwitchCooldown > 0) {
+            status = "Switching target";
             return;
         }
 
@@ -118,9 +112,19 @@ public class AimAssistAddon implements UnicornAddon {
         status = "Locking: " + target.getName().getString();
     }
 
+    private void resetState(String nextStatus) {
+        status = nextStatus;
+        target = null;
+        smoothInit = false;
+        lastTickMs = 0L;
+        currentSpeed = SPEED;
+    }
+
     private boolean hasWeapon(LocalPlayer player) {
         ItemStack stack = player.getMainHandItem();
-        if (stack.isEmpty()) return false;
+        if (stack.isEmpty()) {
+            return false;
+        }
         var item = stack.getItem();
         return item instanceof AxeItem
                 || item instanceof TridentItem
@@ -147,12 +151,16 @@ public class AimAssistAddon implements UnicornAddon {
         for (LivingEntity e : candidates) {
             Vec3 targetEye = e.getEyePosition();
             double dist = eye.distanceTo(targetEye);
-            if (dist > RANGE) continue;
+            if (dist > RANGE) {
+                continue;
+            }
 
             Vec3 toTarget = targetEye.subtract(eye).normalize();
             double dot = look.dot(toTarget);
             double angle = Math.toDegrees(Math.acos(Math.max(-1.0, Math.min(1.0, dot))));
-            if (angle > FOV_DEGREES / 2.0) continue;
+            if (angle > FOV_DEGREES / 2.0) {
+                continue;
+            }
 
             double score = dist * 0.7 + angle * 0.3;
             if (score < bestScore) {
@@ -216,8 +224,12 @@ public class AimAssistAddon implements UnicornAddon {
 
     private float wrapDegrees(float degrees) {
         degrees %= 360.0f;
-        if (degrees >= 180.0f) degrees -= 360.0f;
-        if (degrees < -180.0f) degrees += 360.0f;
+        if (degrees >= 180.0f) {
+            degrees -= 360.0f;
+        }
+        if (degrees < -180.0f) {
+            degrees += 360.0f;
+        }
         return degrees;
     }
 }
