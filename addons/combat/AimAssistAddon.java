@@ -12,25 +12,28 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.MaceItem;
 import net.minecraft.world.item.TridentItem;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
+/**
+ * UnicornClient Aim Assist addon (ported from AimAssist.java with all external/decompiled dependencies removed).
+ * Gently eases crosshair yaw/pitch toward eligible players within range and FOV while keeping native input safe.
+ */
 public class AimAssistAddon implements UnicornAddon {
 
-    private static final double RANGE = 4.5;
+    private static final double RANGE = 4.0;
     private static final double FOV_DEGREES = 60.0;
-    private static final float SPEED = 0.35f;
+    private static final double SPEED_DEG_PER_SEC = 60.0;
     private static final boolean WEAPONS_ONLY = true;
     private static final boolean VERTICAL = true;
-    private static final double SMOOTHING = 0.15;
+    private static final double SMOOTHING = 0.18;
+    private static final int SWITCH_COOLDOWN_TICKS = 5;
 
-    private LivingEntity target = null;
+    private LivingEntity currentTarget = null;
     private String status = "Waiting for input";
-    private float smoothYaw = 0f;
-    private float smoothPitch = 0f;
-    private boolean smoothInit = false;
-    private long lastTickMs = 0L;
-    private double currentSpeed = SPEED;
-    private int targetSwitchCooldown = 0;
+    private long lastFrameMs = 0L;
+    private double currentSpeedDegPerSec = SPEED_DEG_PER_SEC;
+    private int switchCooldownTicks = 0;
 
     @Override
     public String name() {
@@ -44,83 +47,79 @@ public class AimAssistAddon implements UnicornAddon {
 
     @Override
     public void tick(Minecraft mc) {
+        if (mc == null) {
+            return;
+        }
+
         LocalPlayer player = mc.player;
         Level level = mc.level;
 
-        if (player == null || level == null) {
-            resetState("Waiting for world");
+        String pauseReason = getPauseReason(mc, player, level);
+        if (pauseReason != null) {
+            resetState(pauseReason);
             return;
         }
 
-        if (!player.isAlive() || player.isSpectator()) {
-            resetState("Player unavailable");
-            return;
+        if (switchCooldownTicks > 0) {
+            switchCooldownTicks--;
         }
 
-        if (mc.screen != null) {
-            resetState("Menu open");
-            return;
-        }
-
-        if (mc.mouseHandler == null || !mc.mouseHandler.isMouseGrabbed()) {
-            resetState("Mouse not captured");
-            return;
-        }
-
-        if (WEAPONS_ONLY && !hasWeapon(player)) {
-            resetState("Waiting for weapon");
-            return;
-        }
-
-        if (player.isUsingItem()) {
-            resetState("Using item");
-            return;
-        }
-
-        if (targetSwitchCooldown > 0) {
-            targetSwitchCooldown--;
-        }
-
-        LivingEntity newTarget = findTarget(player, level);
-
-        if (newTarget != target) {
-            if (target != null && newTarget != null) {
-                targetSwitchCooldown = 5;
+        LivingEntity candidate = findBestTarget(player, level);
+        if (candidate != currentTarget) {
+            if (currentTarget != null && candidate != null) {
+                switchCooldownTicks = SWITCH_COOLDOWN_TICKS;
             }
-            target = newTarget;
-            smoothInit = false;
+            currentTarget = candidate;
+            currentSpeedDegPerSec = SPEED_DEG_PER_SEC;
         }
 
-        if (target == null) {
-            resetState("No target");
+        if (currentTarget == null) {
+            resetState("No eligible target");
             return;
         }
 
-        if (targetSwitchCooldown > 0) {
+        if (switchCooldownTicks > 0) {
             status = "Switching target";
             return;
         }
 
-        long now = System.nanoTime() / 1_000_000L;
-        if (lastTickMs == 0L) {
-            lastTickMs = now;
+        long nowMs = System.nanoTime() / 1_000_000L;
+        if (lastFrameMs == 0L) {
+            lastFrameMs = nowMs;
         }
-        long deltaMs = Math.max(1L, now - lastTickMs);
-        lastTickMs = now;
+        double deltaSec = Math.max(0.001, Math.min(0.1, (nowMs - lastFrameMs) / 1000.0));
+        lastFrameMs = nowMs;
 
-        aimTowards(player, target, deltaMs);
-        status = "Locking: " + target.getName().getString();
+        applyAimAssist(player, currentTarget, deltaSec);
+        status = "Assisting: " + currentTarget.getName().getString();
     }
 
-    private void resetState(String nextStatus) {
-        status = nextStatus;
-        target = null;
-        smoothInit = false;
-        lastTickMs = 0L;
-        currentSpeed = SPEED;
+    private String getPauseReason(Minecraft mc, LocalPlayer player, Level level) {
+        if (player == null || level == null || mc.gameMode == null) {
+            return "Waiting for world";
+        }
+        if (!player.isAlive() || player.isSpectator() || player.isSleeping()) {
+            return "Paused: player unavailable";
+        }
+        if (mc.screen != null || mc.getOverlay() != null) {
+            return "Paused: menu open";
+        }
+        if (!mc.isWindowActive() || mc.mouseHandler == null || !mc.mouseHandler.isMouseGrabbed()) {
+            return "Paused: mouse not captured";
+        }
+        if (mc.getCameraEntity() != player) {
+            return "Paused: camera is on another entity";
+        }
+        if (player.isUsingItem() || (mc.options != null && mc.options.keyUse.isDown())) {
+            return "Paused: using an item";
+        }
+        if (WEAPONS_ONLY && !hasMeleeWeapon(player)) {
+            return "Waiting for a melee weapon";
+        }
+        return null;
     }
 
-    private boolean hasWeapon(LocalPlayer player) {
+    private boolean hasMeleeWeapon(LocalPlayer player) {
         ItemStack stack = player.getMainHandItem();
         if (stack.isEmpty()) {
             return false;
@@ -132,89 +131,90 @@ public class AimAssistAddon implements UnicornAddon {
                 || stack.is(ItemTags.SWORDS);
     }
 
-    private LivingEntity findTarget(LocalPlayer player, Level level) {
-        Vec3 eye = player.getEyePosition();
-        Vec3 look = player.getLookAngle();
+    private LivingEntity findBestTarget(LocalPlayer player, Level level) {
+        Vec3 eyePos = player.getEyePosition();
+        Vec3 lookVec = player.getLookAngle().normalize();
+        double halfFov = FOV_DEGREES * 0.5;
 
-        List<LivingEntity> candidates = level.getEntitiesOfClass(
-                LivingEntity.class,
-                player.getBoundingBox().inflate(RANGE),
-                e -> e != player
-                        && e.isAlive()
-                        && !e.isSpectator()
-                        && e instanceof Player
+        AABB searchBox = player.getBoundingBox().inflate(RANGE);
+        List<Player> players = level.getEntitiesOfClass(
+                Player.class,
+                searchBox,
+                p -> p != player && p.isAlive() && !p.isSpectator() && !p.isRemoved()
         );
 
-        LivingEntity best = null;
+        Player best = null;
         double bestScore = Double.MAX_VALUE;
 
-        for (LivingEntity e : candidates) {
-            Vec3 targetEye = e.getEyePosition();
-            double dist = eye.distanceTo(targetEye);
-            if (dist > RANGE) {
+        for (Player candidate : players) {
+            AABB box = candidate.getBoundingBox();
+            Vec3 aimPoint = new Vec3(
+                    candidate.getX(),
+                    box.minY + candidate.getBbHeight() * 0.72,
+                    candidate.getZ()
+            );
+
+            double distance = eyePos.distanceTo(aimPoint);
+            if (distance > RANGE || distance <= 1.0e-4) {
                 continue;
             }
 
-            Vec3 toTarget = targetEye.subtract(eye).normalize();
-            double dot = look.dot(toTarget);
-            double angle = Math.toDegrees(Math.acos(Math.max(-1.0, Math.min(1.0, dot))));
-            if (angle > FOV_DEGREES / 2.0) {
+            Vec3 toTarget = aimPoint.subtract(eyePos).normalize();
+            double dot = Math.max(-1.0, Math.min(1.0, lookVec.dot(toTarget)));
+            double angleDeg = Math.toDegrees(Math.acos(dot));
+            if (angleDeg > halfFov) {
                 continue;
             }
 
-            double score = dist * 0.7 + angle * 0.3;
+            double score = distance * 0.65 + angleDeg * 0.35;
             if (score < bestScore) {
                 bestScore = score;
-                best = e;
+                best = candidate;
             }
         }
 
         return best;
     }
 
-    private void aimTowards(LocalPlayer player, LivingEntity target, long deltaMs) {
-        Vec3 eye = player.getEyePosition();
-        Vec3 targetPos = target.getEyePosition();
+    private void applyAimAssist(LocalPlayer player, LivingEntity target, double deltaSec) {
+        Vec3 eyePos = player.getEyePosition();
+        AABB box = target.getBoundingBox();
+        Vec3 aimPoint = new Vec3(
+                target.getX(),
+                box.minY + target.getBbHeight() * 0.72,
+                target.getZ()
+        );
 
-        double dx = targetPos.x - eye.x;
-        double dy = targetPos.y - eye.y;
-        double dz = targetPos.z - eye.z;
+        double dx = aimPoint.x - eyePos.x;
+        double dy = aimPoint.y - eyePos.y;
+        double dz = aimPoint.z - eyePos.z;
+        double horizontalDist = Math.sqrt(dx * dx + dz * dz);
+        if (horizontalDist <= 1.0e-5) {
+            return;
+        }
 
-        double distXZ = Math.sqrt(dx * dx + dz * dz);
-        float targetYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-        float targetPitch = (float) Math.toDegrees(-Math.atan2(dy, distXZ));
+        float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        float desiredPitch = (float) Math.toDegrees(-Math.atan2(dy, horizontalDist));
 
         float currentYaw = player.getYRot();
         float currentPitch = player.getXRot();
 
-        if (!smoothInit) {
-            smoothYaw = currentYaw;
-            smoothPitch = currentPitch;
-            smoothInit = true;
-        }
+        float yawDelta = wrapDegrees(desiredYaw - currentYaw);
+        float pitchDelta = desiredPitch - currentPitch;
 
-        float yawDiff = wrapDegrees(targetYaw - currentYaw);
-        float pitchDiff = targetPitch - currentPitch;
+        double distanceFactor = 1.0 - Math.min(1.0, horizontalDist / Math.max(0.1, RANGE)) * 0.3;
+        double targetSpeed = SPEED_DEG_PER_SEC * distanceFactor;
+        currentSpeedDegPerSec += (targetSpeed - currentSpeedDegPerSec) * SMOOTHING;
 
-        double distFactor = 1.0 - (Math.min(distXZ, RANGE) / RANGE) * 0.35;
-        double desiredSpeed = SPEED * distFactor;
-        currentSpeed += (desiredSpeed - currentSpeed) * SMOOTHING;
+        float maxStep = (float) Math.max(0.05, Math.min(18.0, currentSpeedDegPerSec * deltaSec));
 
-        float maxStep = (float) (currentSpeed * (deltaMs / 16.666));
-        maxStep = Math.max(0.05f, Math.min(maxStep, 15.0f));
-
-        float yawStep = Math.max(-maxStep, Math.min(maxStep, yawDiff));
+        float yawStep = Math.max(-maxStep, Math.min(maxStep, yawDelta));
         float pitchStep = VERTICAL
-                ? Math.max(-maxStep, Math.min(maxStep, pitchDiff))
-                : 0f;
+                ? Math.max(-maxStep, Math.min(maxStep, pitchDelta))
+                : 0.0f;
 
         float newYaw = currentYaw + yawStep;
-        float newPitch = currentPitch + pitchStep;
-
-        newPitch = Math.max(-90.0f, Math.min(90.0f, newPitch));
-
-        smoothYaw = newYaw;
-        smoothPitch = newPitch;
+        float newPitch = Math.max(-90.0f, Math.min(90.0f, currentPitch + pitchStep));
 
         player.setYRot(newYaw);
         player.setXRot(newPitch);
@@ -222,14 +222,21 @@ public class AimAssistAddon implements UnicornAddon {
         player.xRotO = newPitch;
     }
 
-    private float wrapDegrees(float degrees) {
-        degrees %= 360.0f;
-        if (degrees >= 180.0f) {
-            degrees -= 360.0f;
+    private float wrapDegrees(float deg) {
+        float wrapped = deg % 360.0f;
+        if (wrapped >= 180.0f) {
+            wrapped -= 360.0f;
         }
-        if (degrees < -180.0f) {
-            degrees += 360.0f;
+        if (wrapped < -180.0f) {
+            wrapped += 360.0f;
         }
-        return degrees;
+        return wrapped;
+    }
+
+    private void resetState(String nextStatus) {
+        status = nextStatus;
+        currentTarget = null;
+        lastFrameMs = 0L;
+        currentSpeedDegPerSec = SPEED_DEG_PER_SEC;
     }
 }
