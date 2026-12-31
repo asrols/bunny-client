@@ -3,11 +3,9 @@ name: Build Unicorn Client
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -24,7 +22,7 @@ jobs:
     timeout-minutes: 40
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup Java 25
@@ -33,7 +31,7 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      - name: Locate Gradle Project
+      - name: Locate Project
         id: project
         shell: bash
         run: |
@@ -41,29 +39,24 @@ jobs:
 
           PROJECT_DIR=""
 
-          # Check extracted project directories first.
           for candidate in "." "./mod"; do
-            if [ -f "$candidate/build.gradle" ] || [ -f "$candidate/build.gradle.kts" ]; then
+            if [[ -f "$candidate/build.gradle" || -f "$candidate/build.gradle.kts" ]]; then
               PROJECT_DIR="$candidate"
               break
             fi
           done
 
-          # Search source ZIP archives if necessary.
-          if [ -z "$PROJECT_DIR" ]; then
+          if [[ -z "$PROJECT_DIR" ]]; then
             while IFS= read -r -d '' archive; do
               extract_dir="$RUNNER_TEMP/unicorn-source-$RANDOM"
               mkdir -p "$extract_dir"
 
-              if ! unzip -q "$archive" -d "$extract_dir"; then
-                rm -rf "$extract_dir"
-                continue
-              fi
+              unzip -q "$archive" -d "$extract_dir" || continue
 
               project_file=$(find "$extract_dir" -maxdepth 7 -type f \( -name build.gradle -o -name build.gradle.kts \) -print -quit)
 
-              if [ -n "$project_file" ]; then
-                PROJECT_DIR=$(dirname "$project_file")
+              if [[ -n "$project_file" ]]; then
+                PROJECT_DIR="$(dirname "$project_file")"
                 break
               fi
 
@@ -71,56 +64,46 @@ jobs:
             done < <(find . -maxdepth 5 -type f -iname '*.zip' -print0)
           fi
 
-          # Validate the discovered project.
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "::error::Gradle source project not found."
-            echo "Upload the actual source ZIP containing build.gradle, settings.gradle, gradlew and src/."
+          if [[ -z "$PROJECT_DIR" ]]; then
+            echo "::error::Gradle project not found."
             find . -maxdepth 5 -type f -print
             exit 1
           fi
 
-          echo "Detected project: $PROJECT_DIR"
+          PROJECT_DIR="$(realpath "$PROJECT_DIR")"
+
+          test -f "$PROJECT_DIR/gradlew"
+          test -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.properties"
+
+          chmod +x "$PROJECT_DIR/gradlew"
 
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
-          if [ ! -f "$PROJECT_DIR/gradlew" ]; then
-            echo "::error::Gradle wrapper not found."
-            exit 1
-          fi
-
-          if [ ! -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.properties" ]; then
-            echo "::error::Gradle wrapper properties not found."
-            exit 1
-          fi
-
-          chmod +x "$PROJECT_DIR/gradlew"
+          echo "Project directory: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Verify Java Version
+      - name: Verify Java and Gradle
+        working-directory: ${{ steps.project.outputs.project_dir }}
         run: |
           java -version
           ./gradlew --version
 
-      - name: Build Unicorn Client
+      - name: Build
         working-directory: ${{ steps.project.outputs.project_dir }}
         run: |
           ./gradlew clean build --no-daemon --stacktrace
 
-      - name: Verify Build Outputs
-        if: success()
+      - name: Verify JAR
         working-directory: ${{ steps.project.outputs.project_dir }}
         run: |
-          echo "Generated JAR files:"
-          find build/libs -maxdepth 1 -type f -name '*.jar' -printf '%f (%s bytes)\n'
+          test -d build/libs
+          find build/libs -maxdepth 1 -type f -name '*.jar' -print
+          test -n "$(find build/libs -maxdepth 1 -type f -name '*.jar' -print -quit)"
 
-          if ! find build/libs -maxdepth 1 -type f -name '*.jar' | grep -q .; then
-            echo "::error::No JAR file was generated."
-            exit 1
-          fi
-
-      - name: Upload Unicorn Client JAR
+      - name: Upload JAR
         uses: actions/upload-artifact@v4
         with:
           name: unicorn-client
