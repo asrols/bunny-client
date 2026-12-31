@@ -1,3 +1,4 @@
+
 name: Build Unicorn Client
 
 on:
@@ -19,6 +20,7 @@ jobs:
     name: Build Fabric mod
     runs-on: ubuntu-latest
     timeout-minutes: 30
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,33 +30,71 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: gradle
+
+      - name: Locate Gradle project
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PROJECT_DIR=""
+
+          for candidate in "." "./mod"; do
+            if [[ -f "$candidate/build.gradle" || -f "$candidate/build.gradle.kts" ]]; then
+              PROJECT_DIR="$candidate"
+              break
+            fi
+          done
+
+          if [[ -z "$PROJECT_DIR" ]]; then
+            while IFS= read -r -d '' archive; do
+              extract_dir="$RUNNER_TEMP/unicorn-source-$RANDOM"
+              mkdir -p "$extract_dir"
+
+              unzip -q "$archive" -d "$extract_dir" || continue
+
+              project_file="$(find "$extract_dir" -maxdepth 7 -type f \( -name build.gradle -o -name build.gradle.kts \) -print -quit)"
+
+              if [[ -n "$project_file" ]]; then
+                PROJECT_DIR="$(dirname "$project_file")"
+                break
+              fi
+
+              rm -rf "$extract_dir"
+            done < <(find . -maxdepth 5 -type f -iname '*.zip' -print0)
+          fi
+
+          if [[ -z "$PROJECT_DIR" ]]; then
+            echo "::error::No Gradle source project found. Upload the actual source ZIP containing build.gradle, settings.gradle, gradlew and src/."
+            find . -maxdepth 4 -type f -print
+            exit 1
+          fi
+
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+          test -f "$PROJECT_DIR/settings.gradle" || test -f "$PROJECT_DIR/settings.gradle.kts"
+          test -f "$PROJECT_DIR/gradlew"
+          test -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.properties"
+
+          chmod +x "$PROJECT_DIR/gradlew"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Verify project files
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -f build.gradle
-          test -f settings.gradle
-          test -f gradle/wrapper/gradle-wrapper.properties
-          test -f gradlew
-          chmod +x gradlew
-
       - name: Build
+        working-directory: ${{ steps.project.outputs.project_dir }}
         run: ./gradlew clean build --no-daemon --stacktrace
 
-      - name: List build outputs
+      - name: List JAR files
         if: success()
+        working-directory: ${{ steps.project.outputs.project_dir }}
         run: find build/libs -maxdepth 1 -type f -name '*.jar' -printf '%f %s bytes\n'
 
-      - name: Upload mod JARs
+      - name: Upload JAR
         uses: actions/upload-artifact@v4
         with:
           name: unicorn-client
-          path: build/libs/*.jar
+          path: ${{ steps.project.outputs.project_dir }}/build/libs/*.jar
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
