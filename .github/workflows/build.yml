@@ -2,110 +2,59 @@ name: Build Unicorn Client
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: unicorn-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
+    name: Build Fabric mod
     runs-on: ubuntu-latest
-
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Java
+      - name: Set up Java 21
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: '21'
+          cache: gradle
 
-      - name: Install ZIP tools
-        run: sudo apt-get update && sudo apt-get install -y unzip zip
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Find and extract source project
-        id: project
+      - name: Verify project files
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/unicorn-extracted"
-          FOUND=""
-
-          while IFS= read -r -d '' archive; do
-            NAME=$(basename "$archive")
-            if [[ "$NAME" == *run-* ]]; then
-              echo "Skipping previous build archive: $NAME"
-              continue
-            fi
-
-            DEST="$RUNNER_TEMP/unicorn-extracted/$(basename "$archive" .zip)"
-            mkdir -p "$DEST"
-            if ! unzip -oq "$archive" -d "$DEST"; then
-              echo "Skipping invalid ZIP: $NAME"
-              continue
-            fi
-
-            BUILD_FILE=$(find "$DEST" -type f \
-              \( -name build.gradle -o -name build.gradle.kts \) -print -quit)
-
-            if [[ -z "$BUILD_FILE" ]]; then
-              while IFS= read -r -d '' nested; do
-                NESTED_DEST="${nested}.extracted"
-                mkdir -p "$NESTED_DEST"
-                unzip -oq "$nested" -d "$NESTED_DEST" || true
-                BUILD_FILE=$(find "$NESTED_DEST" -type f \
-                  \( -name build.gradle -o -name build.gradle.kts \) -print -quit)
-                if [[ -n "$BUILD_FILE" ]]; then break; fi
-              done < <(find "$DEST" -type f -name '*.zip' -print0)
-            fi
-
-            if [[ -n "$BUILD_FILE" ]]; then
-              FOUND=$(dirname "$BUILD_FILE")
-              echo "Source project found: $FOUND"
-              break
-            fi
-            echo "No Gradle project in $NAME"
-          done < <(find . -maxdepth 1 -type f -iname '*.zip' -print0)
-
-          if [[ -z "$FOUND" ]]; then
-            echo "::error::No source ZIP containing build.gradle or build.gradle.kts was found."
-            find . -maxdepth 4 -type f | sort
-            exit 1
-          fi
-          echo "dir=$FOUND" >> "$GITHUB_OUTPUT"
-
-      - name: Build Minecraft Client
-        working-directory: ${{ steps.project.outputs.dir }}
-        run: |
-          set -euo pipefail
-          if [[ ! -f gradlew ]]; then
-            echo "::error::Gradle wrapper is missing."
-            exit 1
-          fi
+          test -f build.gradle
+          test -f settings.gradle
+          test -f gradle/wrapper/gradle-wrapper.properties
+          test -f gradlew
           chmod +x gradlew
-          ./gradlew clean build --no-daemon --stacktrace
 
-      - name: Verify JAR output
-        working-directory: ${{ steps.project.outputs.dir }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/unicorn-artifacts"
-          find build/libs -maxdepth 1 -type f -name '*.jar' \
-            ! -name '*-sources.jar' \
-            -exec cp {} "$RUNNER_TEMP/unicorn-artifacts/" \;
-          if ! find "$RUNNER_TEMP/unicorn-artifacts" -type f -name '*.jar' | grep -q .; then
-            echo "::error::Build completed but no client JAR was generated."
-            exit 1
-          fi
-          ls -lh "$RUNNER_TEMP/unicorn-artifacts"
+      - name: Build
+        run: ./gradlew clean build --no-daemon --stacktrace
 
-      - name: Upload Unicorn Client
+      - name: List build outputs
+        if: success()
+        run: find build/libs -maxdepth 1 -type f -name '*.jar' -printf '%f %s bytes\n'
+
+      - name: Upload mod JARs
         uses: actions/upload-artifact@v4
         with:
           name: unicorn-client
-          path: ${{ runner.temp }}/unicorn-artifacts/*.jar
+          path: build/libs/*.jar
           if-no-files-found: error
+          compression-level: 0
           retention-days: 14
